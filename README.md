@@ -4,7 +4,11 @@ A Go + [Temporal](https://temporal.io) ETL pipeline for migrating, transforming 
 
 This is a from-scratch Go rebuild of an earlier Ruby version of the same tool: same jobs, same
 `.env`-driven configuration, same output - reimplemented with Temporal doing the orchestration
-instead of a hand-rolled Runner/Orchestrator framework.
+instead of a hand-rolled Runner/Orchestrator framework. The original Ruby implementation is kept
+in full under the original Ruby repository for side-by-side reference - it's not part of the Go
+module or build, just a frozen snapshot for comparison. See the
+[Ruby → Go File Map](AI_ONBOARDING.md#ruby--go-file-map) in `AI_ONBOARDING.md` for exactly which
+Go file replaces which Ruby file.
 
 There are five workflows, each its own CLI command:
 
