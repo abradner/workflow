@@ -246,7 +246,7 @@ func TestLatestCommitForPaths_UnrelatedHistoriesTieIsNotAnError(t *testing.T) {
 		SetRef("main", "merge")
 	got, err := newClient(t, srv).LatestCommitForPaths(ctx, project, "main", []string{"a", "b"})
 	require.NoError(t, err)
-	assert.Equal(t, "rootA", got.SHA, "not an ancestor: keep the first (path order)")
+	assert.Equal(t, "rootB", got.SHA, "no ancestry: the lexically greater SHA")
 }
 
 // roundTripFunc lets a test stand in for the network, so a redirect can name

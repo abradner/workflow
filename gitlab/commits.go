@@ -54,8 +54,10 @@ func (c *Client) Commit(ctx context.Context, project, sha string) (Commit, error
 }
 
 // LatestCommitForPaths returns the newest commit on ref that touched any of
-// paths (newest by committed time across the paths; a tie on time is broken
-// by ancestry via the merge-base API, and failing that by path order). With no paths it returns ref's head. ErrNotFound if no commit
+// paths (newest by committed time across the paths). Candidates tied on the
+// newest time are resolved as a set: any that is an ancestor of another is
+// dropped (merge-base API), then the lexically greatest SHA wins, so the answer
+// does not depend on path order. With no paths it returns ref's head. ErrNotFound if no commit
 // qualifies.
 func (c *Client) LatestCommitForPaths(ctx context.Context, project, ref string, paths []string) (Commit, error) {
 	if err := requireArgs("latest commit", project, ref); err != nil {
@@ -65,8 +67,7 @@ func (c *Client) LatestCommitForPaths(ctx context.Context, project, ref string, 
 	if len(queries) == 0 {
 		queries = []string{""}
 	}
-	var best Commit
-	found := false
+	var cands []Commit
 	for _, p := range queries {
 		opt := &gl.ListCommitsOptions{ListOptions: gl.ListOptions{Page: 1, PerPage: 1}, RefName: ptr(ref)}
 		if p != "" {
@@ -76,28 +77,67 @@ func (c *Client) LatestCommitForPaths(ctx context.Context, project, ref string, 
 		if err != nil {
 			return Commit{}, c.wrap("latest commit", err)
 		}
-		if len(got) == 0 {
-			continue
+		if len(got) > 0 {
+			cands = append(cands, toCommit(got[0]))
 		}
-		cm := toCommit(got[0])
-		switch {
-		case !found || cm.CommittedAt.After(best.CommittedAt):
-			best, found = cm, true
-		case cm.CommittedAt.Equal(best.CommittedAt) && cm.SHA != best.SHA:
-			// Same timestamp: ancestry decides. If best is an ancestor of cm,
-			// cm is the newer one; otherwise keep best (cm is its ancestor, or
-			// the two diverged and either is as good).
-			newer, err := c.isAncestor(ctx, project, best.SHA, cm.SHA)
-			if err != nil {
-				return Commit{}, err
+	}
+	if len(cands) == 0 {
+		return Commit{}, &Error{Op: "latest commit", Status: 404, Msg: "no commits on ref for the given paths", kind: ErrNotFound}
+	}
+	return c.newest(ctx, project, cands)
+}
+
+// newest picks the newest of cands (non-empty): those sharing the latest
+// committed time form the tied set; any member that is an ancestor of another
+// member is dropped (per the merge-base API), and the lexically greatest SHA
+// of the rest wins. Working on the whole set, not pairwise, makes the result
+// independent of candidate (path) order.
+func (c *Client) newest(ctx context.Context, project string, cands []Commit) (Commit, error) {
+	latest := cands[0].CommittedAt
+	for _, cm := range cands {
+		if cm.CommittedAt.After(latest) {
+			latest = cm.CommittedAt
+		}
+	}
+	var tied []Commit
+	seen := map[string]bool{}
+	for _, cm := range cands {
+		if cm.CommittedAt.Equal(latest) && !seen[cm.SHA] {
+			seen[cm.SHA] = true
+			tied = append(tied, cm)
+		}
+	}
+	best := tied[0]
+	if len(tied) > 1 {
+		var tips []Commit
+		for i, a := range tied {
+			covered := false
+			for j, b := range tied {
+				if i == j {
+					continue
+				}
+				anc, err := c.isAncestor(ctx, project, a.SHA, b.SHA)
+				if err != nil {
+					return Commit{}, err
+				}
+				if anc {
+					covered = true
+					break
+				}
 			}
-			if newer {
+			if !covered {
+				tips = append(tips, a)
+			}
+		}
+		if len(tips) == 0 { // cannot happen in a DAG; stay deterministic anyway
+			tips = tied
+		}
+		best = tips[0]
+		for _, cm := range tips[1:] {
+			if cm.SHA > best.SHA {
 				best = cm
 			}
 		}
-	}
-	if !found {
-		return Commit{}, &Error{Op: "latest commit", Status: 404, Msg: "no commits on ref for the given paths", kind: ErrNotFound}
 	}
 	return best, nil
 }

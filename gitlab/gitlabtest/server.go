@@ -7,7 +7,8 @@
 // It is small on purpose and models just enough real behaviour to catch real
 // bugs: offset pagination with X-Next-Page (and a deliberately small default
 // page size so unpaginated clients fail), revision ranges ("a..b") and path
-// filtering on the commit list, 404 JSON bodies, and token checking.
+// filtering and an inclusive "until" bound on the commit list, merge requests
+// by commit, 404 JSON bodies, and token checking.
 //
 // Names used in examples are synthetic (acme/app, gitlab.example.com).
 package gitlabtest
@@ -154,6 +155,25 @@ type PipelineSpec struct {
 	CreatedAt time.Time
 }
 
+// MergeRequestSpec describes a merge request to register with
+// Project.AddMergeRequest. State is GitLab's ("merged", "opened", "closed");
+// an empty State defaults to "merged". WebURL is derived from IID.
+type MergeRequestSpec struct {
+	IID             int64
+	State           string
+	SourceBranch    string
+	TargetBranch    string
+	SHA             string
+	MergeCommitSHA  string
+	SquashCommitSHA string
+	MergedAt        time.Time
+}
+
+type mergeRequest struct {
+	spec    MergeRequestSpec
+	commits map[string]bool
+}
+
 // JobSpec describes a job to register.
 type JobSpec struct {
 	ID     int64
@@ -174,6 +194,7 @@ type Project struct {
 	commits   []CommitSpec
 	refs      map[string]string
 	pipelines []PipelineSpec
+	mrs       []mergeRequest
 	bridges   map[int64][]bridge
 	jobs      map[int64][]JobSpec
 	traces    map[int64]string
@@ -191,6 +212,24 @@ func (p *Project) AddCommit(c CommitSpec) *Project {
 		c.Author = "Test Author"
 	}
 	p.commits = append(p.commits, c)
+	return p
+}
+
+// AddMergeRequest registers a merge request that contains the given commits (by
+// SHA), so that GET /repository/commits/:sha/merge_requests lists it for each
+// of them. Listing order is registration order, and the fake does not sort by
+// merge time, so a client that needs "most recent" must sort for itself.
+func (p *Project) AddMergeRequest(m MergeRequestSpec, commits ...string) *Project {
+	p.srv.mu.Lock()
+	defer p.srv.mu.Unlock()
+	if m.State == "" {
+		m.State = "merged"
+	}
+	set := map[string]bool{}
+	for _, c := range commits {
+		set[c] = true
+	}
+	p.mrs = append(p.mrs, mergeRequest{spec: m, commits: set})
 	return p
 }
 
@@ -309,6 +348,20 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, parts []string) 
 	switch {
 	case r.Method == http.MethodGet && path == "repository/commits":
 		p.listCommits(w, r)
+	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repository" && parts[1] == "commits" && parts[3] == "merge_requests":
+		sha, _ := url.PathUnescape(parts[2])
+		c, ok := p.resolve(sha)
+		if !ok {
+			notFound(w)
+			return
+		}
+		out := make([]any, 0)
+		for _, m := range p.mrs {
+			if m.commits[c.SHA] {
+				out = append(out, mergeRequestJSON(p, m.spec))
+			}
+		}
+		paginate(w, r, out)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repository" && parts[1] == "commits":
 		sha, _ := url.PathUnescape(parts[2])
 		if c, ok := p.resolve(sha); ok {
@@ -440,9 +493,18 @@ func (p *Project) listCommits(w http.ResponseWriter, r *http.Request) {
 		set = p.reachable(refName)
 	}
 	filter := q.Get("path")
+	var until time.Time
+	if u := q.Get("until"); u != "" {
+		t, err := time.Parse(time.RFC3339, u)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"message": "until is invalid"})
+			return
+		}
+		until = t
+	}
 	var matched []CommitSpec
 	for _, c := range p.commits {
-		if !set[c.SHA] || (filter != "" && !touches(c, filter)) {
+		if !set[c.SHA] || (filter != "" && !touches(c, filter)) || (!until.IsZero() && c.At.After(until)) {
 			continue
 		}
 		matched = append(matched, c)
@@ -521,6 +583,19 @@ func commitJSON(p *Project, c CommitSpec) map[string]any {
 		"author_name": c.Author, "committed_date": c.At.Format(time.RFC3339), "parent_ids": parents,
 		"web_url": fmt.Sprintf("https://gitlab.example.com/%s/-/commit/%s", p.path, c.SHA),
 	}
+}
+
+func mergeRequestJSON(p *Project, m MergeRequestSpec) map[string]any {
+	out := map[string]any{
+		"iid": m.IID, "state": m.State, "source_branch": m.SourceBranch, "target_branch": m.TargetBranch,
+		"sha": m.SHA, "merge_commit_sha": m.MergeCommitSHA, "squash_commit_sha": m.SquashCommitSHA,
+		"merged_at": nil,
+		"web_url":   fmt.Sprintf("https://gitlab.example.com/%s/-/merge_requests/%d", p.path, m.IID),
+	}
+	if !m.MergedAt.IsZero() {
+		out["merged_at"] = m.MergedAt.Format(time.RFC3339Nano)
+	}
+	return out
 }
 
 func pipelineJSON(p *Project, ps PipelineSpec) map[string]any {

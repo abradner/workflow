@@ -55,10 +55,12 @@ const (
 	defaultPerPage    = 100
 	defaultMaxCommits = 500
 	defaultTimeout    = 30 * time.Second
-	// maxPages bounds a pagination loop so a misbehaving server cannot spin it
-	// forever.
-	maxPages = 1000
 )
+
+// maxPages bounds a pagination loop so a misbehaving server cannot spin it
+// forever. A call with an item limit raises it to reach that limit at the
+// configured page size.
+var maxPages = 1000
 
 // Client talks to one GitLab instance with one token.
 type Client struct {
@@ -272,7 +274,13 @@ var errBound = errors.New("bound exceeded")
 func paginate[T any](c *Client, op string, limit int, fetch func(page int64) ([]T, *gl.Response, error)) ([]T, error) {
 	var all []T
 	page := int64(1)
-	for i := 0; i < maxPages; i++ {
+	pages := maxPages
+	if limit > 0 && c.perPage > 0 {
+		if need := int((int64(limit)+c.perPage-1)/c.perPage) + 1; need > pages {
+			pages = need
+		}
+	}
+	for i := 0; i < pages; i++ {
 		items, resp, err := fetch(page)
 		if err != nil {
 			return nil, c.wrap(op, err)
@@ -286,7 +294,7 @@ func paginate[T any](c *Client, op string, limit int, fetch func(page int64) ([]
 		}
 		page = resp.NextPage
 	}
-	return nil, fmt.Errorf("gitlab %s: more than %d pages", op, maxPages)
+	return nil, fmt.Errorf("gitlab %s: more than %d pages", op, pages)
 }
 
 func (c *Client) list(page int64) gl.ListOptions {

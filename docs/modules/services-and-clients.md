@@ -171,7 +171,10 @@ A plain Go GitLab adapter over `gitlab.com/gitlab-org/api/client-go`, exported
 for reuse; a consumer wraps its methods in activities. It imports no Temporal.
 Operations: commits (single, newest-on-paths, range with path filter),
 pipelines for a commit and `BestPipeline` selection, downstream pipeline via
-bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`.
+bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`. Merge-request lookups:
+`MergeRequestsForCommit` (all MRs containing a commit, all pages),
+`MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
+time, optionally scoped to paths).
 
 Invariants worth knowing before you change it:
 
@@ -202,9 +205,30 @@ Invariants worth knowing before you change it:
   non-sentinel, so they are never retried as `ErrTransient`.
 - **Bounds and ties.** `CommitsBetween` fails with `ErrTooManyCommits` past
   `WithMaxCommits` (default 500), stopping paging early. `LatestCommitForPaths`
-  breaks a committed-time tie by ancestry (merge-base API).
+  breaks a committed-time tie by ancestry (merge-base API), and tied
+  candidates are resolved as a set (drop any that is an ancestor of another,
+  then the lexically greater SHA), so the result never depends on path order
+  (`CommitBefore` does the same). The page ceiling scales so item bounds are
+  reachable at small page sizes.
+  `MergeRequestsForCommit` is bounded at 10,000 MRs (`ErrTooManyMergeRequests`).
 - **`CommitsBetween` uses the commit list with a `from..to` range**, not the
   compare endpoint, because compare is neither paginated nor path-filterable.
+- **`MergeCommitForCommit` leaves branch filtering to the caller.** Among merged
+  MRs containing the commit it keeps those targeting `targetBranch` and picks
+  the most recently merged (ties, e.g. null `merged_at`, go to the higher IID) and
+  returns a `MergeCommit{SHA, Via}`: its merge commit (`Via` "merge"), else its
+  squash commit ("squash"), else, for a fast-forward merge where GitLab records
+  neither, that same MR's head SHA ("fast-forward") but only if that SHA is on
+  the target branch (head or ancestor); with GitLab's rebase-before-fast-forward
+  the landed commit is a rebased copy the MR does not identify, which is
+  unresolved (`ok=false`). Never a different MR. An empty
+  `targetBranch` means any branch: the legacy "first merged MR" behaviour, made
+  deterministic. A commit merged into `dev` and later `main` needs the branch.
+  The commit-to-MRs endpoint takes no list options in client-go, so paging is
+  passed as request options.
+- **`CommitBefore`** is `LatestCommitForPaths` with GitLab's `until` bound
+  (inclusive, one-second precision): one `per_page=1` query per path, newest
+  wins, ties by ancestry, `ErrNotFound` when nothing qualifies.
 - **`NewestBuildableCommit`** steps over `[skip ci]` commits via the first
   parent, re-resolving "newest on paths" at each step so a monorepo skips
   straight to the previous relevant commit. It refuses to step over a merge
@@ -212,7 +236,8 @@ Invariants worth knowing before you change it:
   exceeded. On error the returned `Commit` is the newest candidate.
 
 `gitlabtest` is an `httptest` fake of exactly the endpoints the client uses
-(commits with parents/paths/messages, `from..to` ranges, pipelines, bridges,
+(commits with parents/paths/messages, `from..to` ranges, `until`, merge requests
+by commit via `AddMergeRequest`, pipelines, bridges,
 jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Use it for your own consumer's tests rather than writing a
