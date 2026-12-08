@@ -65,7 +65,7 @@ and lessons learned - written for reuse on a future migration of a different Rub
 ## File Layout & Separation of Concerns
 
 This repo is becoming a reusable **platform**: the exported top-level packages (`cli/`,
-`temporalutil/`, `configload/`, `logging/`, `filesystem/`) are consumer-agnostic library code that
+`temporalutil/`, `configload/`, `logging/`, `filesystem/`, `gitlab/`) are consumer-agnostic library code that
 other tools import; everything under `internal/` plus `cmd/workflow/` is this tool's own domain —
 the platform's first consumer. Platform packages must never import `internal/`.
 
@@ -96,6 +96,9 @@ the platform's first consumer. Platform packages must never import `internal/`.
   cannot splice safely with `ErrUnsupported`.
 - **`logging/`**: Colorized console logger for CLI/activity code (never workflow code).
 - **`filesystem/`**: Raw disk I/O service - the platform's only place files get touched.
+- **`gitlab/`** (+ `gitlab/gitlabtest/`): Plain GitLab API adapter (commits, pipelines, bridges, jobs, bounded
+  history-safe job-log match) with typed, token-scrubbed errors, and an `httptest` fake of it for
+  consumers' tests. No Temporal import; consumers wrap it in activities.
 
 **This tool's own code (the first consumer):**
 

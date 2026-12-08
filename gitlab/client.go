@@ -1,0 +1,307 @@
+// Package gitlab is a plain Go adapter over the GitLab REST API, built on
+// gitlab.com/gitlab-org/api/client-go, for the handful of read-mostly
+// operations a CI/CD orchestrator needs: resolve commits (optionally scoped to
+// paths in a monorepo), find the pipeline that built a commit, follow it to a
+// downstream pipeline, list its jobs, and pull one value out of a job log.
+//
+// It deliberately imports nothing from Temporal. A consumer wraps these
+// methods in its own activities. Three properties exist so that wrapping is
+// safe:
+//
+//   - Errors are typed (ErrNotFound, ErrUnauthorized, ErrTransient), so an
+//     activity can decide what is retryable with errors.Is, and never has to
+//     parse text.
+//   - Errors never carry the token, request headers, or a log body. Temporal
+//     records failures in durable, readable event history, so anything in an
+//     error is stored in plaintext.
+//   - The client does not retry. Retry policy belongs to the activity options;
+//     two layers of retry multiply, and a retried non-idempotent POST
+//     (CreatePipeline) would be wrong.
+package gitlab
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	gl "gitlab.com/gitlab-org/api/client-go"
+)
+
+// Typed failure classes. Every Client method wraps one of these (check with
+// errors.Is) for failures that map onto them; anything else is an ordinary
+// error.
+var (
+	// ErrNotFound is a 404: the project, commit, pipeline or job does not
+	// exist, or the token cannot see it (GitLab answers 404 for that too).
+	ErrNotFound = errors.New("not found")
+	// ErrUnauthorized is a 401 or 403: the token is missing, expired, or lacks
+	// scope. Retrying will not help.
+	ErrUnauthorized = errors.New("unauthorized")
+	// ErrTransient is a 5xx, a 429, a timeout or a connection error: the same
+	// request may succeed later.
+	ErrTransient = errors.New("transient failure")
+)
+
+const (
+	defaultPerPage    = 100
+	defaultMaxCommits = 500
+	defaultTimeout    = 30 * time.Second
+	// maxPages bounds a pagination loop so a misbehaving server cannot spin it
+	// forever.
+	maxPages = 1000
+)
+
+// Client talks to one GitLab instance with one token.
+type Client struct {
+	api        *gl.Client
+	http       *http.Client
+	token      string
+	perPage    int64
+	maxCommits int
+}
+
+// Option customises New.
+type Option func(*config)
+
+type config struct {
+	httpClient *http.Client
+	perPage    int64
+	maxCommits int
+}
+
+// WithHTTPClient replaces the default http.Client (30s timeout). Use it to set
+// a timeout, a proxy, or a custom transport. The client is shallow-copied; if
+// its CheckRedirect is nil the copy gets the same-host-only guard described on
+// New, and a CheckRedirect you set yourself is left alone (and is then yours
+// to keep safe, since Go forwards a Private-Token header across hosts).
+func WithHTTPClient(h *http.Client) Option { return func(c *config) { c.httpClient = h } }
+
+// WithPerPage sets the page size requested from list endpoints (default 100,
+// GitLab's maximum). Mostly useful in tests to force pagination.
+func WithPerPage(n int) Option {
+	return func(c *config) {
+		if n > 0 {
+			c.perPage = int64(n)
+		}
+	}
+}
+
+// WithMaxCommits bounds how many commits CommitsBetween may return (default 500).
+func WithMaxCommits(n int) Option {
+	return func(c *config) {
+		if n > 0 {
+			c.maxCommits = n
+		}
+	}
+}
+
+// New builds a Client for the GitLab instance at baseURL (for example
+// "https://gitlab.example.com"; the /api/v4 suffix is added for you) using a
+// personal, project or group access token. The token is never logged and never
+// appears in an error.
+//
+// Redirects to a different host are refused (the 3xx response surfaces as an
+// ordinary error, not ErrTransient): Go forwards custom headers such as
+// Private-Token on cross-host redirects, which would hand the token to
+// whoever the redirect names. Same-host redirects are followed.
+func New(baseURL, token string, opts ...Option) (*Client, error) {
+	if strings.TrimSpace(baseURL) == "" {
+		return nil, errors.New("gitlab: base URL is required")
+	}
+	if token == "" {
+		return nil, errors.New("gitlab: token is required")
+	}
+	cfg := config{perPage: defaultPerPage, maxCommits: defaultMaxCommits}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	if cfg.httpClient == nil {
+		cfg.httpClient = &http.Client{Timeout: defaultTimeout}
+	} else {
+		cp := *cfg.httpClient // never mutate the caller's client
+		cfg.httpClient = &cp
+	}
+	if cfg.httpClient.CheckRedirect == nil {
+		cfg.httpClient.CheckRedirect = sameHostRedirects
+	}
+	api, err := gl.NewClient(token,
+		gl.WithBaseURL(baseURL),
+		gl.WithHTTPClient(cfg.httpClient),
+		gl.WithoutRetries(),
+	)
+	if err != nil {
+		// client-go validates the URL; its message does not include the token.
+		return nil, fmt.Errorf("gitlab: %s", scrub(err.Error(), token))
+	}
+	return &Client{api: api, http: cfg.httpClient, token: token, perPage: cfg.perPage, maxCommits: cfg.maxCommits}, nil
+}
+
+// sameHostRedirects is the default CheckRedirect: follow same-host redirects
+// (up to 10), refuse any that change host by returning the 3xx response itself.
+func sameHostRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Host != via[0].URL.Host {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// Error is the concrete type behind the sentinel errors. It carries only the
+// operation, the HTTP status and a scrubbed, truncated server message.
+type Error struct {
+	Op     string
+	Status int // 0 for transport failures
+	Msg    string
+	kind   error
+}
+
+func (e *Error) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "gitlab %s", e.Op)
+	if e.kind != nil {
+		fmt.Fprintf(&b, ": %v", e.kind)
+	}
+	if e.Status != 0 {
+		fmt.Fprintf(&b, " (HTTP %d)", e.Status)
+	}
+	if e.Msg != "" {
+		fmt.Fprintf(&b, ": %s", e.Msg)
+	}
+	return b.String()
+}
+
+// Unwrap exposes the sentinel, so errors.Is(err, ErrNotFound) works.
+func (e *Error) Unwrap() error { return e.kind }
+
+var (
+	tokenParam = regexp.MustCompile(`(?i)((?:private_token|access_token|job_token|token)=)[^&\s"']*`)
+	maxMsgLen  = 200
+)
+
+// scrub removes the token (verbatim) and any token-bearing query parameter from
+// s, and bounds its length.
+func scrub(s, token string) string {
+	if token != "" {
+		s = strings.ReplaceAll(s, token, "[REDACTED]")
+	}
+	s = tokenParam.ReplaceAllString(s, "${1}[REDACTED]")
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > maxMsgLen {
+		s = s[:maxMsgLen] + "..."
+	}
+	return s
+}
+
+// wrap maps a client-go or transport error onto the typed errors. The original
+// error is deliberately not wrapped: client-go's ErrorResponse holds the whole
+// *http.Response (and through it the request and its Private-Token header),
+// and url.Error holds the full request URL including any query string.
+func (c *Client) wrap(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("gitlab %s: %w", op, context.Canceled)
+	}
+	if errors.Is(err, gl.ErrNotFound) {
+		return &Error{Op: op, Status: http.StatusNotFound, kind: ErrNotFound}
+	}
+	var er *gl.ErrorResponse
+	if errors.As(err, &er) && er.Response != nil {
+		return c.statusError(op, er.Response.StatusCode, scrub(er.Message, c.token))
+	}
+	var ne net.Error
+	var ue *url.Error
+	var certInvalid x509.CertificateInvalidError
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var tlsVerify *tls.CertificateVerificationError
+	if errors.As(err, &certInvalid) || errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &tlsVerify) {
+		// Retrying cannot fix a certificate the client does not trust.
+		return &Error{Op: op, Msg: "TLS certificate verification failed"}
+	}
+	if errors.As(err, &ue) && strings.Contains(ue.Err.Error(), "unsupported protocol scheme") {
+		return &Error{Op: op, Msg: "unsupported URL scheme"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) || errors.As(err, &ue) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		kind := "connection error"
+		if errors.Is(err, context.DeadlineExceeded) || (ne != nil && ne.Timeout()) {
+			kind = "timeout"
+		}
+		return &Error{Op: op, kind: ErrTransient, Msg: kind}
+	}
+	return fmt.Errorf("gitlab %s: %s", op, scrub(err.Error(), c.token))
+}
+
+func (c *Client) statusError(op string, status int, msg string) error {
+	e := &Error{Op: op, Status: status, Msg: msg}
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		e.kind = ErrUnauthorized
+	case status == http.StatusNotFound:
+		e.kind = ErrNotFound
+	case status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500:
+		e.kind = ErrTransient
+	}
+	return e
+}
+
+// paginate drains an offset-paginated endpoint by following X-Next-Page. A
+// limit > 0 stops as soon as more than limit items have been fetched, with
+// errBound.
+// errBound is returned by paginate when more than limit items were fetched.
+var errBound = errors.New("bound exceeded")
+
+func paginate[T any](c *Client, op string, limit int, fetch func(page int64) ([]T, *gl.Response, error)) ([]T, error) {
+	var all []T
+	page := int64(1)
+	for i := 0; i < maxPages; i++ {
+		items, resp, err := fetch(page)
+		if err != nil {
+			return nil, c.wrap(op, err)
+		}
+		all = append(all, items...)
+		if limit > 0 && len(all) > limit {
+			return nil, errBound
+		}
+		if resp == nil || resp.NextPage == 0 || resp.NextPage <= page {
+			return all, nil
+		}
+		page = resp.NextPage
+	}
+	return nil, fmt.Errorf("gitlab %s: more than %d pages", op, maxPages)
+}
+
+func (c *Client) list(page int64) gl.ListOptions {
+	return gl.ListOptions{Page: page, PerPage: c.perPage}
+}
+
+func requireArgs(op string, args ...string) error {
+	for _, a := range args {
+		if strings.TrimSpace(a) == "" {
+			return fmt.Errorf("gitlab %s: project and revision arguments must be non-empty", op)
+		}
+	}
+	return nil
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func timeOf(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}

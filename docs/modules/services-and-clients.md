@@ -1,7 +1,7 @@
 # Services and service clients
 
-`internal/services/*`, `internal/serviceclients/*`, and the top-level `filesystem/`
-package (exported for reuse by other tools built on this repo). Everything that
+`internal/services/*`, `internal/serviceclients/*`, and the top-level `filesystem/`,
+`gitlab/` and `gitlab/gitlabtest/` packages (exported for reuse by other tools built on this repo). Everything that
 talks to the outside world.
 
 Two layers, deliberately separated:
@@ -164,6 +164,59 @@ in one place so everything else stays pure and testable.
 
 Carries the multi-document YAML limitation described in
 [manifest-and-transformers.md](manifest-and-transformers.md).
+
+### `gitlab` and `gitlab/gitlabtest` (top-level packages)
+
+A plain Go GitLab adapter over `gitlab.com/gitlab-org/api/client-go`, exported
+for reuse; a consumer wraps its methods in activities. It imports no Temporal.
+Operations: commits (single, newest-on-paths, range with path filter),
+pipelines for a commit and `BestPipeline` selection, downstream pipeline via
+bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`.
+
+Invariants worth knowing before you change it:
+
+- **Typed errors, scrubbed.** Failures wrap `ErrNotFound` (404),
+  `ErrUnauthorized` (401/403) or `ErrTransient` (5xx, 429, timeout, connection).
+  The original client-go error is deliberately *not* wrapped: its
+  `ErrorResponse` holds the whole `*http.Response` (and the `Private-Token`
+  header), and `url.Error` holds the full URL. Error text carries only the
+  operation, status and a scrubbed, truncated server message. Tests assert the
+  token never appears.
+- **No retries inside.** The client is built with `WithoutRetries`; retry
+  policy belongs to the activity options. `CreatePipeline` is not idempotent,
+  so its activity must use non-retrying options and reconcile through
+  `PipelinesForCommit`.
+- **History-safety of `MatchInJobTrace`.** Job logs contain secrets and
+  anything an activity returns or fails with lands in event history, so the
+  raw log never leaves the function: only the first capture group (or whole
+  match) comes out. Image tags are printed near the end of a log, so the body
+  is streamed and only the *last* `maxBytes` are kept (bounded buffer; the
+  partial first line is dropped so a match is never a boundary-cut value).
+  The log is normalised before matching: ANSI escapes and `section_start/end`
+  markers removed, CRLF and lone CR turned into LF. Memory is bounded, the
+  download is not.
+- **Redirects.** Go forwards `Private-Token` on cross-host redirects, so the
+  default client (and a copy of any `WithHTTPClient` client without its own
+  `CheckRedirect`) refuses a redirect to another host; the 3xx surfaces as a
+  non-sentinel error. Certificate and unsupported-scheme failures are likewise
+  non-sentinel, so they are never retried as `ErrTransient`.
+- **Bounds and ties.** `CommitsBetween` fails with `ErrTooManyCommits` past
+  `WithMaxCommits` (default 500), stopping paging early. `LatestCommitForPaths`
+  breaks a committed-time tie by ancestry (merge-base API).
+- **`CommitsBetween` uses the commit list with a `from..to` range**, not the
+  compare endpoint, because compare is neither paginated nor path-filterable.
+- **`NewestBuildableCommit`** steps over `[skip ci]` commits via the first
+  parent, re-resolving "newest on paths" at each step so a monorepo skips
+  straight to the previous relevant commit. It refuses to step over a merge
+  (`ErrMergeCommit`), and `ErrNoBuildable` means root reached or `limit`
+  exceeded. On error the returned `Commit` is the newest candidate.
+
+`gitlabtest` is an `httptest` fake of exactly the endpoints the client uses
+(commits with parents/paths/messages, `from..to` ranges, pipelines, bridges,
+jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
+small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
+`RequireToken`. Use it for your own consumer's tests rather than writing a
+second fake.
 
 ### `keycloaksetup`
 
