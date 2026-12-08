@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"time"
@@ -155,9 +156,14 @@ func (c *Client) CommitsBetween(ctx context.Context, project, from, to string, p
 }
 
 // isAncestor reports whether a is an ancestor of b, via the merge-base API.
+// A 404 means the two commits share no history (or one is unknown to the
+// project), which is "not an ancestor", not a failure.
 func (c *Client) isAncestor(ctx context.Context, project, a, b string) (bool, error) {
-	mb, _, err := c.api.Repositories.MergeBase(project, &gl.MergeBaseOptions{Ref: &[]string{a, b}}, gl.WithContext(ctx))
+	mb, resp, err := c.api.Repositories.MergeBase(project, &gl.MergeBaseOptions{Ref: &[]string{a, b}}, gl.WithContext(ctx))
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
 		return false, c.wrap("merge base", err)
 	}
 	return mb != nil && mb.ID == a, nil

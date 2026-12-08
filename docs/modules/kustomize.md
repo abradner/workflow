@@ -26,7 +26,7 @@ an edited file differs only in the edited value or in the lines inserted.
 Where the image lives: a JSON6902 file holds it in the (last) `add`/`replace` op
 at `/spec/template/spec/containers/<N>/image`; a strategic-merge file holds it
 in the container named after `metadata.name`; the only-container fallback applies only when `metadata.name` is absent. A
-JSON6902 file with no image op gets a `- op: replace` block appended after one
+JSON6902 file with no image op gets a `- op: add` block appended after one
 blank line, indented like the existing ops. `SetAnnotation` splices an existing
 value, inserts after the last entry of an existing `commonAnnotations`, or
 appends a `commonAnnotations:` block (two-space indent) at the end.
@@ -47,6 +47,23 @@ appends a `commonAnnotations:` block (two-space indent) at the end.
   flow-style ops or `commonAnnotations`, anchors or tags on the replaced value,
   a strategic-merge patch with no image or with an ambiguous container, a BOM,
   or line breaks other than LF/CRLF.
+- **Duplicate keys are refused by resolved text.** A mapping with a repeated key
+  is `ErrUnsupported` (Kustomize keeps the last, so editing the first would
+  change nothing). Keys are compared by their scalar text, not their tag or
+  quoting, so a plain `1` and a quoted `"1"` count as duplicates. YAML would
+  call them different keys; refusing both is the conservative choice.
+- **Merge keys and aliases.** A `<<` merge key on the root mapping (or on a
+  JSON6902 operation) makes edits fail with `ErrUnsupported`, as inherited
+  values would be replaced wholesale; `Annotation`/`ContainerImage` report not
+  found. An alias in place of `metadata`, `metadata.name`, the pod-spec path,
+  the containers sequence, a container or its name is refused rather than read
+  as absent. JSON6902 `move`/`copy` ops are checked on `from` as well as `path`.
+- **More refusals.** Alias-valued JSON6902 `op`/`path`/`from` (or keys); a
+  `$`-prefixed strategic-merge directive (`$patch`, `$retainKeys`,
+  `$setElementOrder/...`) on the container or any ancestor on its path; and an
+  existing plain `commonAnnotations` key that YAML 1.1 reads as a non-string
+  (`no:` is `false`), for which `Annotation` reports not found and
+  `SetAnnotation` fails. A quoted key is fine.
 - Every edit is re-parsed and checked to read back with the new value; if not,
   the receiver is left unchanged and an error returned.
 - Tests are golden files under `kustomize/testdata/`; refresh with

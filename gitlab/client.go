@@ -112,7 +112,8 @@ func WithMaxCommits(n int) Option {
 // Redirects to a different host are refused (the 3xx response surfaces as an
 // ordinary error, not ErrTransient): Go forwards custom headers such as
 // Private-Token on cross-host redirects, which would hand the token to
-// whoever the redirect names. Same-host redirects are followed.
+// whoever the redirect names. Same-host redirects are followed, except one
+// that downgrades https to http.
 func New(baseURL, token string, opts ...Option) (*Client, error) {
 	if strings.TrimSpace(baseURL) == "" {
 		return nil, errors.New("gitlab: base URL is required")
@@ -146,12 +147,16 @@ func New(baseURL, token string, opts ...Option) (*Client, error) {
 }
 
 // sameHostRedirects is the default CheckRedirect: follow same-host redirects
-// (up to 10), refuse any that change host by returning the 3xx response itself.
+// (up to 10), refuse any that change host, or that downgrade https to http
+// (the token would travel in clear text), by returning the 3xx response itself.
 func sameHostRedirects(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
 	if req.URL.Host != via[0].URL.Host {
+		return http.ErrUseLastResponse
+	}
+	if prev := via[len(via)-1]; prev.URL.Scheme == "https" && req.URL.Scheme != "https" {
 		return http.ErrUseLastResponse
 	}
 	return nil

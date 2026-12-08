@@ -5,6 +5,6 @@
           hostnames:
             - demo.example.com
 
-    - op: replace
+    - op: add
       path: /spec/template/spec/containers/0/image
       value: registry.example.com/demo:2.0.0-def67890

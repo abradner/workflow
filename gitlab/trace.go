@@ -12,7 +12,13 @@ import (
 	gl "gitlab.com/gitlab-org/api/client-go"
 )
 
-const defaultMaxTraceBytes = 1 << 20
+const (
+	defaultMaxTraceBytes = 1 << 20
+	// maxTraceBytesCap bounds the window a caller may ask for, so the buffer
+	// arithmetic (twice the window) cannot overflow and a mistaken argument
+	// cannot ask for gigabytes of memory.
+	maxTraceBytesCap = 64 << 20
+)
 
 // ansi matches CSI sequences (colours, cursor movement, erase) and OSC
 // sequences, which GitLab job logs are full of.
@@ -37,10 +43,13 @@ var sectionMarker = regexp.MustCompile(`section_(?:start|end):\d+:[^\s\x1b]*\r?`
 //
 // Values of interest (an image tag, a version) are usually printed near the
 // END of a log, so the whole body is streamed but only the LAST maxBytes
-// (default 1 MiB when <= 0) are kept, in a buffer that never exceeds about
+// (default 1 MiB when 0; negative is an error; values above 64 MiB are
+// clamped to 64 MiB) are kept, in a buffer that never exceeds about
 // twice that. If anything was discarded, the partial first line of the kept
 // window is dropped too, so a match can never be a value cut at the boundary
-// (this also discards an escape sequence split at the edge). Matches earlier
+// (this also discards an escape sequence split at the edge). Consequently a
+// single line longer than maxBytes is discarded entirely as a partial line:
+// a tag at the end of such a line is not found. Matches earlier
 // than the window are not found. Note the whole log is still downloaded:
 // memory is bounded, bandwidth is not.
 func (c *Client) MatchInJobTrace(ctx context.Context, project string, jobID int64, re *regexp.Regexp, maxBytes int64) (string, bool, error) {
@@ -50,8 +59,13 @@ func (c *Client) MatchInJobTrace(ctx context.Context, project string, jobID int6
 	if re == nil {
 		return "", false, fmt.Errorf("gitlab job trace: pattern is required")
 	}
-	if maxBytes <= 0 {
+	switch {
+	case maxBytes < 0:
+		return "", false, fmt.Errorf("gitlab job trace: maxBytes must not be negative (got %d)", maxBytes)
+	case maxBytes == 0:
 		maxBytes = defaultMaxTraceBytes
+	case maxBytes > maxTraceBytesCap:
+		maxBytes = maxTraceBytesCap
 	}
 	// Built through client-go for the base URL and path escaping, but sent
 	// directly so the body can be streamed into a bounded window.

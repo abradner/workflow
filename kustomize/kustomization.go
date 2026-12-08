@@ -39,10 +39,31 @@ func (k *Kustomization) Bytes() []byte { return append([]byte(nil), k.doc.data..
 
 // Annotation returns the value of commonAnnotations[key].
 func (k *Kustomization) Annotation(key string) (string, bool) {
+	if k.doc.merged || k.keyReadAsOther(key) {
+		return "", false
+	}
 	if v := k.entry(key); v != nil && v.Kind == yaml.ScalarNode {
 		return v.Value, true
 	}
 	return "", false
+}
+
+// keyReadAsOther reports whether an existing plain key spelled key resolves,
+// under YAML 1.1 (which Kustomize follows), to something other than that
+// string: `no:` is the boolean false, `1:30` a number. Such a key names a
+// different annotation than the one asked for, so it is neither found nor
+// edited. A quoted key is always a string.
+func (k *Kustomization) keyReadAsOther(key string) bool {
+	if k.annotations == nil || !yaml11ResolvesToNonString(key) {
+		return false
+	}
+	for i := 0; i+1 < len(k.annotations.Content); i += 2 {
+		kn := k.annotations.Content[i]
+		if kn.Value == key && kn.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.TaggedStyle) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (k *Kustomization) entry(key string) *yaml.Node {
@@ -65,6 +86,12 @@ func (k *Kustomization) SetAnnotation(key, value string) error {
 		out []byte
 		err error
 	)
+	if err := k.doc.refuseIfMerged(); err != nil {
+		return err
+	}
+	if k.keyReadAsOther(key) {
+		return unsupported("annotation key %q is a plain YAML 1.1 non-string (Kustomize reads it as another key)", key)
+	}
 	if err := anchored(k.doc.root, k.annotations); err != nil {
 		return err
 	}

@@ -51,6 +51,12 @@ type document struct {
 	data       []byte
 	root       *yaml.Node // the document's top-level content node
 	lineStarts []int      // byte offset of the start of each line
+	// merged is also set for a patch op with an alias-valued op, path or from.
+	// It is set when the root mapping (or, in a patch list, an operation
+	// mapping) has a `<<` merge key: values may then be inherited from
+	// elsewhere, and a spliced or appended block would replace them wholesale.
+	// Edits are refused; parsing and reading are not.
+	merged bool
 }
 
 func parseDocument(data []byte) (*document, error) {
@@ -97,7 +103,7 @@ func parseDocument(data []byte) (*document, error) {
 			starts = append(starts, i+1)
 		}
 	}
-	return &document{data: data, root: root, lineStarts: starts}, nil
+	return &document{data: data, root: root, lineStarts: starts, merged: hasMergeKey(root)}, nil
 }
 
 // checkDuplicateKeys refuses any mapping with a repeated key: Kustomize keeps
@@ -119,6 +125,27 @@ func checkDuplicateKeys(n *yaml.Node) error {
 		if err := checkDuplicateKeys(c); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// hasMergeKey reports whether mapping n has a `<<` merge key.
+func hasMergeKey(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.Kind == yaml.ScalarNode && k.Value == "<<" && k.Tag == "!!merge" {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseIfMerged is the guard every edit starts with.
+func (d *document) refuseIfMerged() error {
+	if d.merged {
+		return unsupported("document uses a '<<' merge key or an aliased selector; edits could target the wrong value")
 	}
 	return nil
 }

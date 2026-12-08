@@ -75,6 +75,36 @@ func yaml11NonString(s string) bool {
 	return yaml11Number.MatchString(l)
 }
 
+// yaml11ResolvesToNonString is yaml11NonString with YAML 1.1's exact,
+// case-sensitive spellings for booleans, null, .inf and .nan (`nO` is a plain
+// string; `No` is false). yaml11NonString lowercases first, which is the safe
+// direction for deciding whether to quote text being written, but wrongly
+// rejects valid existing strings; use this one to read existing nodes.
+func yaml11ResolvesToNonString(s string) bool {
+	switch s {
+	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+		"~", "null", "Null", "NULL":
+		return true
+	}
+	switch bare := strings.TrimLeft(s, "+-"); bare {
+	case ".inf", ".Inf", ".INF":
+		return true
+	case ".nan", ".NaN", ".NAN":
+		return s == bare
+	}
+	l := strings.ToLower(s)
+	if strings.TrimLeft(l, "+-") == ".inf" || l == ".nan" {
+		return false // another capitalisation is a plain string
+	}
+	switch l {
+	case "y", "yes", "n", "no", "on", "off", "true", "false", "null":
+		return false // only the exact spellings above resolve
+	}
+	return yaml11Number.MatchString(l)
+}
+
 var yaml11Number = regexp.MustCompile(`^[-+]?(` +
 	`0b[01_]+|` + // binary
 	`0[0-7_]*|` + // octal and zero

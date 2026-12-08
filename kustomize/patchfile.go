@@ -40,6 +40,7 @@ func imagePath(index int) string {
 type patchOp struct {
 	op    string
 	path  string
+	from  string     // move and copy only
 	value *yaml.Node // nil if the op has no value
 	node  *yaml.Node // the op's mapping node
 }
@@ -68,12 +69,18 @@ func ParsePatchFile(data []byte) (*PatchFile, error) {
 			if item.Kind != yaml.MappingNode {
 				return nil, unsupported("patch operation %d is not a mapping", i)
 			}
+			if hasMergeKey(item) || hasAliasSelector(item) {
+				doc.merged = true
+			}
 			op := patchOp{node: item, value: mapGet(item, "value")}
 			if n := mapGet(item, "op"); n != nil {
 				op.op = n.Value
 			}
 			if n := mapGet(item, "path"); n != nil {
 				op.path = n.Value
+			}
+			if n := mapGet(item, "from"); n != nil {
+				op.from = n.Value
 			}
 			p.ops = append(p.ops, op)
 		}
@@ -113,17 +120,42 @@ func (p *PatchFile) ContainerImageAt(index int) (string, bool) {
 // patch simply has no image to edit, and ErrUnsupported when the image cannot
 // be chosen or edited safely.
 func (p *PatchFile) imageNode(index int) (*yaml.Node, error) {
+	if err := p.doc.refuseIfMerged(); err != nil {
+		return nil, err
+	}
 	if p.kind == JSON6902 {
 		return p.jsonImageNode(index)
 	}
 
 	root := p.doc.root
+	if err := noAliasAt(root, "metadata"); err != nil {
+		return nil, err
+	}
+	if err := noAliasAt(mapGet(root, "metadata"), "name"); err != nil {
+		return nil, err
+	}
 	spec := mapGet(root, "spec")
 	tmpl := mapGet(spec, "template")
 	tspec := mapGet(tmpl, "spec")
+	for _, step := range []struct {
+		parent *yaml.Node
+		key    string
+	}{{root, "spec"}, {spec, "template"}, {tmpl, "spec"}, {tspec, "containers"}} {
+		if err := noAliasAt(step.parent, step.key); err != nil {
+			return nil, err
+		}
+	}
 	containers := mapGet(tspec, "containers")
 	if containers == nil || containers.Kind != yaml.SequenceNode || len(containers.Content) == 0 {
 		return nil, nil
+	}
+	for _, c := range containers.Content {
+		if c.Kind == yaml.AliasNode {
+			return nil, unsupported("line %d: container is an alias", c.Line)
+		}
+		if err := noAliasAt(c, "name"); err != nil {
+			return nil, err
+		}
 	}
 	var chosen *yaml.Node
 	if name := mapGet(mapGet(root, "metadata"), "name"); name != nil {
@@ -144,6 +176,11 @@ func (p *PatchFile) imageNode(index int) (*yaml.Node, error) {
 		}
 		chosen = containers.Content[0]
 	}
+	for _, m := range []*yaml.Node{root, spec, tmpl, tspec, chosen} {
+		if d := directiveKey(m); d != nil {
+			return nil, unsupported("line %d: strategic-merge directive %q; Kustomize may discard or reorder the edited image", d.Line, d.Value)
+		}
+	}
 	img := mapGet(chosen, "image")
 	if img == nil {
 		return nil, nil
@@ -154,6 +191,51 @@ func (p *PatchFile) imageNode(index int) (*yaml.Node, error) {
 	return img, nil
 }
 
+// directiveKey returns the first `$`-prefixed key of mapping m ($patch,
+// $retainKeys, $setElementOrder/..., $deleteFromPrimitiveList/...), or nil.
+func directiveKey(m *yaml.Node) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if k := m.Content[i]; k.Kind == yaml.ScalarNode && strings.HasPrefix(k.Value, "$") {
+			return k
+		}
+	}
+	return nil
+}
+
+// hasAliasSelector reports whether an operation mapping has an alias as a key
+// or as the value of op, path or from: those are read by anchor name, not by
+// the pointer they resolve to, so ordering and reshaping checks would be wrong.
+func hasAliasSelector(m *yaml.Node) bool {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		if k.Kind == yaml.AliasNode {
+			return true
+		}
+		if v.Kind == yaml.AliasNode && (k.Value == "op" || k.Value == "path" || k.Value == "from") {
+			return true
+		}
+	}
+	return false
+}
+
+// noAliasAt refuses a mapping whose value for key is an alias: it points
+// somewhere else in the file, and treating it as absent would skip the rules
+// that depend on it.
+func noAliasAt(m *yaml.Node, key string) error {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key && m.Content[i+1].Kind == yaml.AliasNode {
+			return unsupported("line %d: %q is an alias", m.Content[i+1].Line, key)
+		}
+	}
+	return nil
+}
+
 var containerElemRE = regexp.MustCompile(`^/spec/template/spec/containers/\d+$`)
 
 func (p *PatchFile) jsonImageNode(index int) (*yaml.Node, error) {
@@ -161,6 +243,12 @@ func (p *PatchFile) jsonImageNode(index int) (*yaml.Node, error) {
 	var found *patchOp
 	for i := range p.ops {
 		op := &p.ops[i]
+		// The source of a move or copy: moving the image, the container or
+		// anything above them away reshapes the list just as a remove does.
+		if (op.op == "move" || op.op == "copy") && (op.from == "" || op.from == want ||
+			strings.HasPrefix(want, op.from+"/") || containerElemRE.MatchString(op.from)) {
+			return nil, unsupported("line %d: %s op from %q may reshape the containers; refusing to pick an image", op.node.Line, op.op, op.from)
+		}
 		isImage := op.path == want
 		if isImage && (op.op == "add" || op.op == "replace") {
 			found = op
@@ -187,7 +275,7 @@ func (p *PatchFile) jsonImageNode(index int) (*yaml.Node, error) {
 }
 
 // SetContainerImage sets the app container's image, editing the file in
-// place. A JSON6902 file without an image op gets a new `- op: replace` block
+// place. A JSON6902 file without an image op gets a new `- op: add` block
 // for containers/0 appended at the end, one blank line after the last
 // content, indented like the existing ops. A strategic-merge patch with no
 // container image to replace is refused with ErrUnsupported, as is one where
@@ -222,7 +310,7 @@ func (p *PatchFile) SetContainerImage(image string) error {
 	return nil
 }
 
-// appendImageOp appends a replace op for the container image, using the
+// appendImageOp appends an add op for the container image, using the
 // indentation of the first existing op.
 func (p *PatchFile) appendImageOp(image string) ([]byte, error) {
 	if len(p.ops) == 0 {
@@ -247,7 +335,7 @@ func (p *PatchFile) appendImageOp(image string) ([]byte, error) {
 	}
 	key := dash + "  "
 	return p.doc.appendBlock(true, []string{
-		dash + "- op: replace",
+		dash + "- op: add",
 		key + "path: " + imagePath(0),
 		key + "value: " + writeScalar(image, 0),
 	}), nil

@@ -209,3 +209,73 @@ func TestFake_UnknownFromIs404(t *testing.T) {
 	_, err := newClient(t, srv).CommitsBetween(ctx, project, "nope", "main", nil, true)
 	assert.ErrorIs(t, err, gitlab.ErrNotFound)
 }
+
+func TestMatchInJobTrace_MaxBytesIsClamped(t *testing.T) {
+	log := "noise\npushed: registry.example.com/demo:1.0.0-abc12345\n"
+	re := regexp.MustCompile(`pushed: (\S+)`)
+	t.Run("a huge bound neither overflows nor allocates it", func(t *testing.T) {
+		got, ok, err := traceClient(t, log).MatchInJobTrace(ctx, project, 5, re, 1<<62)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "registry.example.com/demo:1.0.0-abc12345", got)
+	})
+	t.Run("a negative bound is an error", func(t *testing.T) {
+		_, _, err := traceClient(t, log).MatchInJobTrace(ctx, project, 5, re, -1)
+		require.Error(t, err)
+	})
+}
+
+// A single line longer than the window is discarded as a partial line, so a
+// tag at its end is not found. Pinned so the behaviour is deliberate.
+func TestMatchInJobTrace_OverlongLineIsDiscarded(t *testing.T) {
+	log := strings.Repeat("x", 500) + " tag=abc"
+	_, ok, err := traceClient(t, log).MatchInJobTrace(ctx, project, 5, regexp.MustCompile(`tag=(\w+)`), 64)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// Unrelated histories make merge_base answer 404: "not an ancestor", not a
+// failure of the whole call.
+func TestLatestCommitForPaths_UnrelatedHistoriesTieIsNotAnError(t *testing.T) {
+	same := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	srv := gitlabtest.New(t)
+	srv.Project(project).
+		AddCommit(gitlabtest.CommitSpec{SHA: "rootA", At: same, Paths: []string{"a/x"}}).
+		AddCommit(gitlabtest.CommitSpec{SHA: "rootB", At: same, Paths: []string{"b/y"}}).
+		AddCommit(gitlabtest.CommitSpec{SHA: "merge", At: same.Add(time.Hour), Parents: []string{"rootA", "rootB"}, Paths: []string{"c/z"}}).
+		SetRef("main", "merge")
+	got, err := newClient(t, srv).LatestCommitForPaths(ctx, project, "main", []string{"a", "b"})
+	require.NoError(t, err)
+	assert.Equal(t, "rootA", got.SHA, "not an ancestor: keep the first (path order)")
+}
+
+// roundTripFunc lets a test stand in for the network, so a redirect can name
+// the same host over plain http without needing two listeners on one port.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRedirectRefusesSchemeDowngradeOnSameHost(t *testing.T) {
+	var mu sync.Mutex
+	var plain []string // Private-Token of every plain-http request
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+			mu.Lock()
+			plain = append(plain, r.Header.Get("Private-Token"))
+			mu.Unlock()
+			return &http.Response{StatusCode: 200, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+		}
+		h := http.Header{}
+		h.Set("Location", "http://gitlab.example.com"+r.URL.Path)
+		return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody, Header: h, Request: r}, nil
+	})
+	c, err := gitlab.New("https://gitlab.example.com", testToken, gitlab.WithHTTPClient(&http.Client{Transport: rt}))
+	require.NoError(t, err)
+	_, err = c.Commit(ctx, project, "aaa111")
+	require.Error(t, err)
+	_, _, err = c.MatchInJobTrace(ctx, project, 5, regexp.MustCompile(`x`), 0)
+	require.Error(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, plain, "an https to http redirect must never be followed")
+}
