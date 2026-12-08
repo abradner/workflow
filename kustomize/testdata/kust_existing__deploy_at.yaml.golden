@@ -1,0 +1,16 @@
+# Overlay for demo-app.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../base
+
+commonAnnotations:
+  # who deployed this
+  ключ: значение
+  deploy/revision: abc12345 # current
+  deploy/by: tool
+  deploy/at: 2026-01-01 10:00
+
+patches:
+  - path: patch.yaml

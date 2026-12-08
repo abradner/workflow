@@ -1,0 +1,3 @@
+kind: Kustomization
+commonAnnotations:
+  team: demo

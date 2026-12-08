@@ -1,0 +1,4 @@
+kind: Kustomization
+resources: [../base]
+commonAnnotations:
+  deploy/revision: "1.0"

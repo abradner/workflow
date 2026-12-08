@@ -1,0 +1,4 @@
+# crlf, no image
+- op: add
+  path: /spec/replicas
+  value: 2

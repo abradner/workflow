@@ -1,0 +1,8 @@
+# crlf, no image
+- op: add
+  path: /spec/replicas
+  value: 2
+
+- op: replace
+  path: /spec/template/spec/containers/0/image
+  value: registry.example.com/demo:2.0.0-def67890

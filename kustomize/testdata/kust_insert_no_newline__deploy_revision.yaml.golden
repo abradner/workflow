@@ -1,0 +1,4 @@
+kind: Kustomization
+commonAnnotations:
+  team: demo
+  deploy/revision: def67890

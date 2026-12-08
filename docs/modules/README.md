@@ -10,6 +10,7 @@ are explained in [GO_NOTES.md](../GO_NOTES.md).
 | [workflows-and-activities.md](workflows-and-activities.md) | `internal/workflows`, `internal/activities` |
 | [manifest-and-transformers.md](manifest-and-transformers.md) | `internal/manifest`, `internal/transformers`, `internal/domain` |
 | [services-and-clients.md](services-and-clients.md) | `internal/services/*`, `internal/serviceclients/*`, and the platform package `filesystem` |
+| [kustomize.md](kustomize.md) | the platform package `kustomize`: splice-editing of overlay patches and `kustomization.yaml` |
 
 ## Layering
 

@@ -89,6 +89,11 @@ the platform's first consumer. Platform packages must never import `internal/`.
 - **`poll/`**: Durable wait-for-completion loops for workflow code (`Until`: check every
   interval via workflow timers, bounded by a budget, `ErrBudgetExhausted` carrying the last
   known state) - the replacement for a CLI tool's `sleep N` busy-wait.
+- **`kustomize/`**: Pure, no-Temporal editing of Kustomize overlay files without reformatting them
+  (`PatchFile` for JSON6902 and strategic-merge image patches, `Kustomization` for
+  `commonAnnotations`). Never re-encodes: yaml.v3 nodes only locate a value, and the new text is
+  spliced into the original bytes, so GitOps diffs show only the edited value. Refuses what it
+  cannot splice safely with `ErrUnsupported`.
 - **`logging/`**: Colorized console logger for CLI/activity code (never workflow code).
 - **`filesystem/`**: Raw disk I/O service - the platform's only place files get touched.
 

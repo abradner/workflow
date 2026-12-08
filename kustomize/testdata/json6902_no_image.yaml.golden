@@ -1,0 +1,17 @@
+# Only config here; no image op yet.
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts
+  value:
+    - name: config
+      mountPath: /etc/demo
+
+- op: add
+  path: /spec/template/spec/volumes
+  value:
+    - name: config
+      configMap:
+        name: demo-config
+
+- op: replace
+  path: /spec/template/spec/containers/0/image
+  value: registry.example.com/demo:2.0.0-def67890

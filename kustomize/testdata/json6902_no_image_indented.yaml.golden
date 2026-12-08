@@ -1,0 +1,10 @@
+    - op: add
+      path: /spec/template/spec/hostAliases
+      value:
+        - ip: 10.0.0.1
+          hostnames:
+            - demo.example.com
+
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: registry.example.com/demo:2.0.0-def67890

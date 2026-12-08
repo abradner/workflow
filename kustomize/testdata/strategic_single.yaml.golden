@@ -1,0 +1,8 @@
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+        - name: main # no metadata.name, so the only container is the target
+          image: registry.example.com/demo:2.0.0-def67890

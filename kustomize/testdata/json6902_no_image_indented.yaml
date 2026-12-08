@@ -1,0 +1,7 @@
+    - op: add
+      path: /spec/template/spec/hostAliases
+      value:
+        - ip: 10.0.0.1
+          hostnames:
+            - demo.example.com
+
