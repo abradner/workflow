@@ -167,6 +167,11 @@ type MergeRequestSpec struct {
 	MergeCommitSHA  string
 	SquashCommitSHA string
 	MergedAt        time.Time
+	// SourceProjectID and TargetProjectID are the project IDs of the MR's
+	// source and target; both zero (unset) reads as a same-project MR. Set
+	// them apart to model a merge request from a fork.
+	SourceProjectID int64
+	TargetProjectID int64
 }
 
 type mergeRequest struct {
@@ -375,16 +380,51 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, parts []string) 
 			writeJSON(w, 400, map[string]string{"message": "refs[] must name two revisions"})
 			return
 		}
+		// Like GitLab (lib/api/repositories.rb): an unknown ref is 400 "Could
+		// not find ref(s)"; 404 is reserved for refs with no common history.
 		a, okA := p.resolve(refs[0])
 		b, okB := p.resolve(refs[1])
 		if !okA || !okB {
-			notFound(w)
+			var unknown []string
+			if !okA {
+				unknown = append(unknown, refs[0])
+			}
+			if !okB {
+				unknown = append(unknown, refs[1])
+			}
+			noun := "ref"
+			if len(unknown) > 1 {
+				noun = "refs"
+			}
+			writeJSON(w, 400, map[string]string{"message": "Could not find " + noun + ": " + strings.Join(unknown, ", ")})
 			return
 		}
 		ra, rb := p.reachable(a.SHA), p.reachable(b.SHA)
 		for i := len(p.commits) - 1; i >= 0; i-- { // latest registered common ancestor
 			if ra[p.commits[i].SHA] && rb[p.commits[i].SHA] {
 				writeJSON(w, 200, commitJSON(p, p.commits[i]))
+				return
+			}
+		}
+		notFound(w)
+	case r.Method == http.MethodGet && path == "merge_requests":
+		q := r.URL.Query()
+		var out []any
+		for _, m := range p.mrs {
+			if sb := q.Get("source_branch"); sb != "" && m.spec.SourceBranch != sb {
+				continue
+			}
+			if st := q.Get("state"); st != "" && st != "all" && m.spec.State != st {
+				continue
+			}
+			out = append(out, mergeRequestJSON(p, m.spec))
+		}
+		paginate(w, r, out)
+	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "merge_requests":
+		iid, _ := strconv.ParseInt(parts[1], 10, 64)
+		for _, m := range p.mrs {
+			if m.spec.IID == iid {
+				writeJSON(w, 200, mergeRequestJSON(p, m.spec))
 				return
 			}
 		}
@@ -441,6 +481,19 @@ func (p *Project) resolve(rev string) (CommitSpec, bool) {
 	}
 	if c, ok := p.find(rev); ok {
 		return c, true
+	}
+	// Like git, accept an abbreviation of a SHA, in any case, when unique.
+	if len(rev) >= 4 {
+		var hit CommitSpec
+		n := 0
+		for _, c := range p.commits {
+			if strings.HasPrefix(strings.ToLower(c.SHA), strings.ToLower(rev)) {
+				hit, n = c, n+1
+			}
+		}
+		if n == 1 {
+			return hit, true
+		}
 	}
 	return CommitSpec{}, false
 }
@@ -589,6 +642,7 @@ func mergeRequestJSON(p *Project, m MergeRequestSpec) map[string]any {
 	out := map[string]any{
 		"iid": m.IID, "state": m.State, "source_branch": m.SourceBranch, "target_branch": m.TargetBranch,
 		"sha": m.SHA, "merge_commit_sha": m.MergeCommitSHA, "squash_commit_sha": m.SquashCommitSHA,
+		"source_project_id": m.SourceProjectID, "target_project_id": m.TargetProjectID,
 		"merged_at": nil,
 		"web_url":   fmt.Sprintf("https://gitlab.example.com/%s/-/merge_requests/%d", p.path, m.IID),
 	}

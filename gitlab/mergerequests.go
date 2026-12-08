@@ -9,12 +9,13 @@ import (
 	gl "gitlab.com/gitlab-org/api/client-go"
 )
 
-// maxMergeRequests bounds MergeRequestsForCommit.
+// maxMergeRequests bounds MergeRequestsForCommit and MergeRequestsBySourceBranch.
 var maxMergeRequests = 10000
 
-// ErrTooManyMergeRequests is returned by MergeRequestsForCommit when a commit
-// is in more than 10,000 merge requests.
-var ErrTooManyMergeRequests = errors.New("too many merge requests for commit")
+// ErrTooManyMergeRequests is returned by MergeRequestsForCommit and
+// MergeRequestsBySourceBranch when a lookup matches more than 10,000 merge
+// requests.
+var ErrTooManyMergeRequests = errors.New("too many merge requests")
 
 // MergeRequest is the subset of a GitLab merge request this package exposes.
 type MergeRequest struct {
@@ -26,6 +27,10 @@ type MergeRequest struct {
 	MergeCommitSHA  string
 	SquashCommitSHA string
 	MergedAt        time.Time // zero unless merged
+	// SourceProjectID and TargetProjectID differ for a merge request from a
+	// fork. GitLab reports both for every MR.
+	SourceProjectID int64
+	TargetProjectID int64
 	WebURL          string
 }
 
@@ -39,6 +44,8 @@ func toMergeRequest(m *gl.BasicMergeRequest) MergeRequest {
 		MergeCommitSHA:  m.MergeCommitSHA,
 		SquashCommitSHA: m.SquashCommitSHA,
 		MergedAt:        timeOf(m.MergedAt),
+		SourceProjectID: m.SourceProjectID,
+		TargetProjectID: m.TargetProjectID,
 		WebURL:          m.WebURL,
 	}
 }
@@ -140,7 +147,9 @@ func (c *Client) MergeCommitForCommit(ctx context.Context, project, sha, targetB
 }
 
 // onBranch reports whether sha is the head of branch or an ancestor of it. A
-// branch that no longer exists is "not on it", not an error.
+// branch that no longer exists, or a sha the project no longer has (an MR head
+// force-pushed away), is "not on it", not an error. sha is resolved first
+// because GitLab's merge-base answers an unknown ref with a 400, not a 404.
 func (c *Client) onBranch(ctx context.Context, project, sha, branch string) (bool, error) {
 	head, err := c.Commit(ctx, project, branch)
 	if errors.Is(err, ErrNotFound) {
@@ -149,10 +158,17 @@ func (c *Client) onBranch(ctx context.Context, project, sha, branch string) (boo
 	if err != nil {
 		return false, err
 	}
-	if head.SHA == sha {
+	cm, err := c.Commit(ctx, project, sha)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if head.SHA == cm.SHA {
 		return true, nil
 	}
-	return c.isAncestor(ctx, project, sha, head.SHA)
+	return c.isAncestorSHA(ctx, project, cm.SHA, head.SHA)
 }
 
 // CommitBefore returns the newest commit on ref whose committed date is at or

@@ -116,7 +116,7 @@ func (c *Client) newest(ctx context.Context, project string, cands []Commit) (Co
 				if i == j {
 					continue
 				}
-				anc, err := c.isAncestor(ctx, project, a.SHA, b.SHA)
+				anc, err := c.isAncestorSHA(ctx, project, a.SHA, b.SHA)
 				if err != nil {
 					return Commit{}, err
 				}
@@ -195,10 +195,37 @@ func (c *Client) CommitsBetween(ctx context.Context, project, from, to string, p
 	return out, nil
 }
 
-// isAncestor reports whether a is an ancestor of b, via the merge-base API.
-// A 404 means the two commits share no history (or one is unknown to the
-// project), which is "not an ancestor", not a failure.
-func (c *Client) isAncestor(ctx context.Context, project, a, b string) (bool, error) {
+// IsAncestor reports whether ancestor is an ancestor of (or the same commit
+// as) descendant. Both arguments may be anything GitLab resolves to a commit (a
+// full or short SHA in any case, a branch or tag name); they are resolved to
+// full SHAs first, and the answer is whether the merge base of the two is the
+// resolved ancestor. A revision that does not resolve is ErrNotFound. Once
+// both exist, a 404 from the merge-base API means unrelated histories, which
+// is false, not a failure (GitLab answers an unknown ref there with a 400,
+// which is why both are resolved first). It costs three requests; the
+// package's tie-breaks hold existing full SHAs and use isAncestorSHA (one).
+func (c *Client) IsAncestor(ctx context.Context, project, ancestor, descendant string) (bool, error) {
+	if err := requireArgs("is ancestor", project, ancestor, descendant); err != nil {
+		return false, err
+	}
+	a, err := c.Commit(ctx, project, ancestor)
+	if err != nil {
+		return false, err
+	}
+	d, err := c.Commit(ctx, project, descendant)
+	if err != nil {
+		return false, err
+	}
+	return c.isAncestorSHA(ctx, project, a.SHA, d.SHA)
+}
+
+// isAncestorSHA reports whether a is an ancestor of (or equal to) b, where both
+// are full SHAs of commits that exist, as GitLab returns them, via the
+// merge-base API alone. A 404 means the two share no history: "not an
+// ancestor", not a failure. An unknown ref is GitLab's 400 ("Could not find
+// ref"), an error here, so callers holding a SHA that may be gone resolve it
+// first (see onBranch).
+func (c *Client) isAncestorSHA(ctx context.Context, project, a, b string) (bool, error) {
 	mb, resp, err := c.api.Repositories.MergeBase(project, &gl.MergeBaseOptions{Ref: &[]string{a, b}}, gl.WithContext(ctx))
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {

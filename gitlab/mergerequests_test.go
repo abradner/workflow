@@ -165,6 +165,18 @@ func TestMergeCommitForCommit(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, ok)
 	})
+	t.Run("fast-forward MR whose head no longer resolves is unresolved, not an error", func(t *testing.T) {
+		// A force-pushed or garbage-collected head: the MR still names it, the
+		// repository no longer has it, the branch exists. main returned
+		// (false, nil) here; it must not become ErrNotFound.
+		srv := gitlabtest.New(t)
+		srv.Project(project).AddCommit(gitlabtest.CommitSpec{SHA: "c1", At: t0}).SetRef("main", "c1").
+			AddMergeRequest(gitlabtest.MergeRequestSpec{IID: 1, State: "merged", TargetBranch: "main", SHA: "gone1", MergedAt: t0}, "c1")
+		got, ok, err := newClient(t, srv).MergeCommitForCommit(ctx, project, "c1", "main")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, gitlab.MergeCommit{}, got)
+	})
 	t.Run("never falls back to a different MR", func(t *testing.T) {
 		older := mr(1, "merged", "main", "m-old", "", t0)
 		ff := mr(2, "merged", "main", "", "", t0.Add(time.Hour)) // newest, no SHAs at all
@@ -392,4 +404,19 @@ func TestNewestTie_ThreeCandidatesAnyPathOrder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "ccc", got.SHA, "LatestCommitForPaths, order %v", order)
 	}
+}
+
+func TestNewestTie_UsesMergeBaseOnly(t *testing.T) {
+	// The candidates are full SHAs from GitLab already: the tie-break must not
+	// re-resolve them (that tripled its requests), only ask merge_base.
+	srv := gitlabtest.New(t)
+	srv.Project(project).
+		AddCommit(gitlabtest.CommitSpec{SHA: "zzz", At: t0, Paths: []string{"a/x"}}).
+		AddCommit(gitlabtest.CommitSpec{SHA: "bbb", At: t0, Parents: []string{"zzz"}, Paths: []string{"b/x"}}).
+		SetRef("main", "bbb")
+	got, err := newClient(t, srv).CommitBefore(ctx, project, "main", t0, []string{"a", "b"})
+	require.NoError(t, err)
+	assert.Equal(t, "bbb", got.SHA)
+	assert.Zero(t, requestsMatching(srv, "/repository/commits/"), "no single-commit lookups in the tie-break")
+	assert.NotZero(t, requestsMatching(srv, "/repository/merge_base"))
 }

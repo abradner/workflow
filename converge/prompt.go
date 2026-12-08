@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
 // Prompter answers Questions interactively - the Go equivalent of the
 // original Ruby tool's Utils::InteractivePrompt, with the same contract:
 // confirm questions take a default on bare Enter, value questions are
-// skippable, and a Reason renders as a warning before the prompt.
+// skippable, choice questions take a key or number, and a Reason renders as
+// a warning before the prompt.
 //
 // In and Out are injectable so tests never touch the process's stdin.
 type Prompter struct {
@@ -36,8 +38,11 @@ func (p *Prompter) Resolve(questions []Question) ([]Answer, error) {
 	answers := make([]Answer, 0, len(questions))
 
 	for i, q := range questions {
-		if q.Style != Confirm && q.Style != Value {
+		if q.Style != Confirm && q.Style != Value && q.Style != Choice {
 			return answers, fmt.Errorf("converge: question %q has unknown style %d", q.Key(), q.Style)
+		}
+		if err := q.validate(); err != nil {
+			return answers, err
 		}
 
 		if q.Reason != "" {
@@ -79,10 +84,65 @@ func (p *Prompter) Resolve(questions []Question) ([]Answer, error) {
 				return answers, &UnresolvedError{Questions: questions[i:]}
 			}
 			answers = append(answers, Answer{Question: q, Value: line})
+
+		case Choice:
+			fmt.Fprintf(p.Out, "  %s\n", q.Prompt)
+			for _, o := range q.Options {
+				if o.Detail != "" {
+					fmt.Fprintf(p.Out, "  %s) %s — %s\n", o.Key, o.Label, o.Detail)
+				} else {
+					fmt.Fprintf(p.Out, "  %s) %s\n", o.Key, o.Label)
+				}
+			}
+			prompt := "  choose by key or number"
+			if q.DefaultKey != "" {
+				prompt += " (Enter for default: " + q.DefaultKey + ")"
+			}
+			prompt += " > "
+
+			for {
+				fmt.Fprint(p.Out, prompt)
+				line, ok, err := readLine(scanner)
+				if err != nil {
+					return answers, fmt.Errorf("converge: reading answer: %w", err)
+				}
+				if !ok {
+					// End of input is unresolved even with a default: a closed
+					// stdin must not silently pick an answer (as for Confirm).
+					return answers, &UnresolvedError{Questions: questions[i:]}
+				}
+				if line == "" && q.DefaultKey != "" {
+					answers = append(answers, Answer{Question: q, Choice: q.DefaultKey})
+					break
+				}
+				if key, found := q.pick(line); found {
+					answers = append(answers, Answer{Question: q, Choice: key})
+					break
+				}
+				fmt.Fprintf(p.Out, "  Invalid choice %q: enter an option key or a number from 1 to %d.\n", line, len(q.Options))
+			}
 		}
 	}
 
 	return answers, nil
+}
+
+// pick resolves typed input to an option key: a key matches ignoring case
+// (and wins over a number, so a key "2" is never shadowed), otherwise a
+// 1-based option number in its plain decimal spelling.
+func (q Question) pick(input string) (string, bool) {
+	for _, o := range q.Options {
+		if strings.EqualFold(o.Key, input) {
+			return o.Key, true
+		}
+	}
+	// Only the number as the menu would print it: "2", never "+2" or "02".
+	for i, o := range q.Options {
+		if input == strconv.Itoa(i+1) {
+			return o.Key, true
+		}
+	}
+	return "", false
 }
 
 // readLine returns the next trimmed line. ok=false with a nil error is

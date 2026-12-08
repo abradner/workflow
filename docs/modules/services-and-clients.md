@@ -173,7 +173,8 @@ Operations: commits (single, newest-on-paths, range with path filter),
 pipelines for a commit and `BestPipeline` selection, downstream pipeline via
 bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`. Merge-request lookups:
 `MergeRequestsForCommit` (all MRs containing a commit, all pages),
-`MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
+`MergeRequestsBySourceBranch` (by branch and state) and `MergeRequestByIID`,
+all returning `MergeRequest`; `IsAncestor`, `MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
 time, optionally scoped to paths).
 
 Invariants worth knowing before you change it:
@@ -205,12 +206,26 @@ Invariants worth knowing before you change it:
   non-sentinel, so they are never retried as `ErrTransient`.
 - **Bounds and ties.** `CommitsBetween` fails with `ErrTooManyCommits` past
   `WithMaxCommits` (default 500), stopping paging early. `LatestCommitForPaths`
-  breaks a committed-time tie by ancestry (merge-base API), and tied
+  breaks a committed-time tie by ancestry (one merge-base request on the full
+  SHAs it already holds; a merge-base 404 means "not an ancestor"), and tied
   candidates are resolved as a set (drop any that is an ancestor of another,
   then the lexically greater SHA), so the result never depends on path order
   (`CommitBefore` does the same). The page ceiling scales so item bounds are
   reachable at small page sizes.
-  `MergeRequestsForCommit` is bounded at 10,000 MRs (`ErrTooManyMergeRequests`).
+  `MergeRequestsForCommit` and `MergeRequestsBySourceBranch` share one bound of
+  10,000 MRs (`ErrTooManyMergeRequests`). `MergeRequestsBySourceBranch` returns
+  only same-project MRs: a fork's MR (differing `SourceProjectID` and
+  `TargetProjectID`) is excluded, though it still counts toward the bound.
+  Its result is newest first by IID, whatever order GitLab lists in.
+- **`IsAncestor`** is the exported ancestry check for callers holding any
+  revision (a full or short SHA in any case, a branch or tag name): it resolves
+  both first (three requests), so a revision that does not resolve is
+  `ErrNotFound`, and a merge-base 404 between two real commits is `false`. The
+  package's tie-breaks hold full SHAs of existing commits and skip the resolve.
+  GitLab's merge-base answers an unknown ref with 400 ("Could not find ref"),
+  and 404 only for refs with no common history, so the fast-forward "on the
+  branch" test in `MergeCommitForCommit` resolves the MR head first: a head
+  that no longer exists is "not on the branch", not an error.
 - **`CommitsBetween` uses the commit list with a `from..to` range**, not the
   compare endpoint, because compare is neither paginated nor path-filterable.
 - **`MergeCommitForCommit` leaves branch filtering to the caller.** Among merged
@@ -237,11 +252,14 @@ Invariants worth knowing before you change it:
 
 `gitlabtest` is an `httptest` fake of exactly the endpoints the client uses
 (commits with parents/paths/messages, `from..to` ranges, `until`, merge requests
-by commit via `AddMergeRequest`, pipelines, bridges,
+by commit, branch and IID via `AddMergeRequest`, merge base (400 for an
+unknown ref, 404 for unrelated histories, as GitLab does), pipelines, bridges,
 jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
-`RequireToken`. Use it for your own consumer's tests rather than writing a
-second fake.
+`RequireToken`. Like git, it resolves a unique SHA prefix of four or more
+characters in any case (since v0.5.0), so a consumer test that relied on a
+short SHA being unknown must use one that matches no registered commit. Use it
+for your own consumer's tests rather than writing a second fake.
 
 ### `keycloaksetup`
 
