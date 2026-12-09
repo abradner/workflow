@@ -24,7 +24,7 @@ type Client struct {
 }
 
 // New builds a Client for the given Keycloak base URL, e.g.
-// "https://keycloak.wtf.dev4.example.com".
+// "https://keycloak.team-project.dev4.example.com".
 func New(baseURL string) *Client {
 	return &Client{
 		baseURL:    strings.TrimSuffix(baseURL, "/"),

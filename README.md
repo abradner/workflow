@@ -6,11 +6,8 @@ A Go + [Temporal](https://temporal.io) ETL pipeline for migrating, transforming 
 
 This is a from-scratch Go rebuild of an earlier Ruby version of the same tool: same jobs, same
 `.env`-driven configuration, same output - reimplemented with Temporal doing the orchestration
-instead of a hand-rolled Runner/Orchestrator framework. The original Ruby implementation is kept
-in full under the original Ruby repository for side-by-side reference - it's not part of the Go
-module or build, just a frozen snapshot for comparison. See the
-[Ruby → Go File Map](AGENTS.md#ruby--go-file-map) in `AGENTS.md` for exactly which
-Go file replaces which Ruby file, or [`docs/MIGRATION_PLAYBOOK.md`](docs/MIGRATION_PLAYBOOK.md) for
+instead of a hand-rolled Runner/Orchestrator framework. The original Ruby implementation lives in
+git history only. See [`docs/MIGRATION_PLAYBOOK.md`](docs/MIGRATION_PLAYBOOK.md) for
 a repo-agnostic writeup of this same migration's concept map and lessons, meant to be reused on a
 different Ruby → Temporal migration later.
 
@@ -43,7 +40,7 @@ dot-notation keys, and substitutes `{{ dotted.key }}` placeholders in every `*.t
 
 ### `setup-keycloak` → SetupKeycloak
 **What:** Provisions Keycloak for every target environment.
-**How:** Waits for Keycloak to come up, then creates the `example-realm` realm, its OIDC/SAML clients,
+**How:** Waits for Keycloak to come up, then creates the configured Keycloak realm, its OIDC/SAML clients,
 three groups, and three seed users - and writes out the exported SAML descriptor.
 
 ## Architecture

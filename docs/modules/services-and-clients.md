@@ -258,14 +258,23 @@ jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Like git, it resolves a unique SHA prefix of four or more
 characters in any case (since v0.5.0), so a consumer test that relied on a
-short SHA being unknown must use one that matches no registered commit. Use it
-for your own consumer's tests rather than writing a second fake.
+short SHA being unknown must use one that matches no registered commit. Also
+since v0.5.0, merge base answers an unknown ref with 400 rather than 404, so a
+consumer test that expected a 404 there must now expect the 400 (or register
+the commit). Use it for your own consumer's tests rather than writing a second
+fake.
 
 ### `keycloaksetup`
 
-Provisions the `example-realm` realm: an OIDC client and a SAML client, three groups,
+Provisions the configured realm (`KEYCLOAK_REALM`): an OIDC client and a SAML client, three groups,
 three seed users assigned to them. Exports the SAML descriptor as raw XML and
 base64.
+
+The realm, client ID, client secret, group names and seed-user email domain
+arrive as a `Settings` value built from config (`KEYCLOAK_*`, see
+[OPERATIONS.md](../OPERATIONS.md)); nothing deployment-specific is hard-coded.
+The three groups map positionally onto the admin, operator and read-only
+seed users.
 
 Loads its admin credentials **itself**, inside the activity, rather than
 receiving them — see [workflows-and-activities.md](workflows-and-activities.md)

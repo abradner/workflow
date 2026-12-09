@@ -47,6 +47,18 @@ cheapest failure mode available.
 | `REGISTRY_HOSTNAME`, `REGISTRY_1P_ITEM_ID` | Registry pull secret |
 | `OP_TALOS_ITEM_ID` | Secure Note for `render-talos`. **Not** `required` in `config.Config`, despite the rule above: omitting it fails later inside `op` with an empty item ID rather than at startup |
 | `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD` | Optional, both default to `admin` |
+| `KEYCLOAK_REALM` | Realm that `setup-keycloak` creates and `sync-1p` reads the SAML public key from. Needed by both |
+| `KEYCLOAK_HOST_PREFIX` | First label of each environment's Keycloak host: `https://<prefix>.<project>.<env>.<tld>`. Needed by both |
+| `KEYCLOAK_CLIENT_ID` | OIDC client imported into the realm. `setup-keycloak` only |
+| `KEYCLOAK_GROUP_DNS` | Exactly three comma-separated group names: admin, operator, read-only, in that order (the seed users join them positionally, so an entry cannot contain a comma). `setup-keycloak` only |
+| `KEYCLOAK_CLIENT_SECRET` | Secret given to the imported OIDC client. Read inside the setup activity and blanked from `LoadConfig`'s result, like the admin password. `setup-keycloak` only |
+| `KEYCLOAK_APP_DIR` | Directory under `DEST_DIR` holding the Keycloak app; the SAML descriptor lands in `<dir>/overlay/<env>/`. `setup-keycloak` only |
+| `KEYCLOAK_USER_EMAIL_DOMAIN` | Domain of the seed users' addresses. No default, so a forgotten value fails loudly. `setup-keycloak` only |
+| `KEYCLOAK_OPERATOR_USERNAME`, `KEYCLOAK_OPERATOR_FIRST_NAME`, `KEYCLOAK_OPERATOR_LAST_NAME` | The seed user joined to the operator group. Required, no defaults: for a realm that already exists, set them to its current operator user, or setup-keycloak seeds a second one. `setup-keycloak` only |
+
+The `KEYCLOAK_*` names above are *not* required at startup, because only
+`sync-1p` and `setup-keycloak` use them. Each of those two checks its own set
+when it runs and fails with every missing name listed.
 
 > **The one that bites.** `REPO_URL` and `DEST_DIR` refer to the **workloads**
 > repo, *not* the GitOps repo. Point them at the GitOps repo and `sync` commits
@@ -125,7 +137,7 @@ Phase 2 — provision against the now-running instance:
 5. `setup-keycloak` — the realm, clients, groups and users
 6. commit and push `DEST_DIR` **again** — `setup-keycloak` writes each
    environment's exported SAML descriptor to
-   `keycloak/overlay/<env>/sso.xml` and `sso.xml.b64`. Those are produced in
+   `<KEYCLOAK_APP_DIR>/overlay/<env>/sso.xml` and `sso.xml.b64`. Those are produced in
    phase 2, after the phase 1 push, so without a second push they stay on your
    machine and never reach the workloads repo.
 
@@ -195,7 +207,7 @@ which activity failed, its inputs, its attempts, and the error.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `authorization timeout` from any `op` call | 1Password session expired | Unlock the desktop app, re-run |
-| Config error naming a variable | Missing/misspelled env var | Set it; check the worker's environment in external mode |
+| Config error naming a variable (including a `KEYCLOAK_*` one from `sync-1p` or `setup-keycloak`) | Missing/misspelled env var | Set it; check the worker's environment in external mode |
 | `DiscoverApps` finds nothing | `SOURCE_DIR` or `APP_PATTERN` wrong | `--dry-run --verbose`; check the path the worker resolved |
 | ArgoCD Applications point at missing paths | `REPO_URL`/`DEST_DIR` at the GitOps repo | Repoint both at the workloads repo, re-run `setup-argo` |
 | Blob size limit exceeded | An activity payload exceeded ~2 MB | Genuine bug — the work belongs inside one activity |

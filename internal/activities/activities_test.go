@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -68,6 +69,34 @@ func TestLoadConfig_BlanksKeycloakAdminPassword(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, result.Config.KeycloakAdmin, "LoadConfig must not expose the admin username either")
 	assert.Empty(t, result.Config.KeycloakAdminPassword, "LoadConfig must not expose the admin password")
+}
+
+func TestLoadConfig_BlanksKeycloakClientSecret(t *testing.T) {
+	setRequiredConfigEnv(t, t.TempDir())
+	t.Setenv("KEYCLOAK_CLIENT_SECRET", "example-secret")
+
+	a := &activities.Activities{}
+	result, err := a.LoadConfig(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, result.Config.KeycloakClientSecret, "the client secret must not land in event history")
+}
+
+func TestRunKeycloakSetup_MissingSettingsFailBeforeAnyKeycloakCall(t *testing.T) {
+	clearKeycloakEnv(t)
+	setRequiredConfigEnv(t, t.TempDir())
+
+	a := &activities.Activities{}
+	_, err := a.RunKeycloakSetup(context.Background(), activities.RunKeycloakSetupInput{BaseURL: "http://unused.invalid"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "KEYCLOAK_REALM")
+	assert.Contains(t, err.Error(), "KEYCLOAK_CLIENT_SECRET")
+}
+
+func TestFetchSamlCredentials_RequiresRealm(t *testing.T) {
+	a := &activities.Activities{}
+	_, err := a.FetchSamlCredentials(context.Background(), activities.FetchSamlCredentialsInput{BaseURL: "http://unused.invalid"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "KEYCLOAK_REALM")
 }
 
 func TestDiscoverApps(t *testing.T) {
@@ -460,5 +489,16 @@ func TestSyncEnvSecrets_PruneRemovesStaleFields(t *testing.T) {
 	assert.Equal(t, 1, result.StaleFields)
 	for _, f := range fieldsFrom(t, runner) {
 		assert.NotEqual(t, "hand-added", f["id"], "prune must remove the stale field")
+	}
+}
+
+// clearKeycloakEnv blanks every KEYCLOAK_* variable the developer's shell may
+// export, so tests see only what they set.
+func clearKeycloakEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "KEYCLOAK_") {
+			t.Setenv(name, "")
+		}
 	}
 }

@@ -23,7 +23,7 @@ already in. See [OPERATIONS.md](OPERATIONS.md) for which commands are safe to
 re-run.
 
 The unit of work is an **environment** (`dev4`, `dev5`) belonging to a
-**project** (`team-project`), containing **apps** (`app-b`, `app-a`). Namespaces
+**project** (`team-project`), containing **apps** (`app-a`, `app-b`). Namespaces
 follow `<project>-<env>`.
 
 ## System context
@@ -235,6 +235,4 @@ The tool is a port of a Ruby ETL CLI with a hand-rolled
 hydrate → act → commit phase model. Temporal replaced the framework entirely;
 `--dry-run` is what survives of the act/commit split.
 
-The Ruby original is preserved verbatim under the original Ruby repository. It is outside the
-Go module, unaffected by `go build` and `go test`, and kept only so ported
-behaviour can be checked against the original intent.
+The Ruby original is no longer in the tree; it survives only in git history.

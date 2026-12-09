@@ -31,7 +31,7 @@ type SetupKeycloakResult struct {
 
 // SetupKeycloakWorkflow fans out one SetupKeycloakEnvWorkflow child per
 // target environment, each of which waits for that environment's Keycloak
-// to come up, provisions the "example-realm" realm (OIDC + SAML clients, groups,
+// to come up, provisions the configured realm (OIDC + SAML clients, groups,
 // seed users), and writes out its exported SAML descriptor.
 //
 // Unlike the other four workflows, essentially all of this tool's real work
@@ -58,6 +58,12 @@ func SetupKeycloakWorkflow(ctx workflow.Context, in SetupKeycloakInput) (SetupKe
 		return SetupKeycloakResult{}, fmt.Errorf("loading config: %w", err)
 	}
 	cfg := cfgResult.Config
+
+	// Pure check of non-secret settings, so safe in workflow code; the
+	// activity re-checks them together with the client secret it loads itself.
+	if err := cfg.ValidateKeycloakNames(); err != nil {
+		return SetupKeycloakResult{}, err
+	}
 
 	logger.Info("Planning Keycloak setup", "environments", strings.Join(cfg.Environments, ", "))
 
@@ -107,7 +113,7 @@ func SetupKeycloakEnvWorkflow(ctx workflow.Context, in SetupKeycloakEnvInput) er
 	var a *activities.Activities
 
 	cfg := in.Config
-	baseURL := fmt.Sprintf("https://keycloak.%s.%s.%s", cfg.ProjectName, in.Env, cfg.TLD)
+	baseURL := keycloakBaseURL(cfg.KeycloakHostPrefix, cfg.ProjectName, in.Env, cfg.TLD)
 	logger.Info("Setting up Keycloak", "env", in.Env, "url", baseURL)
 
 	if err := waitForKeycloakReady(ctx, a, baseURL); err != nil {
@@ -125,7 +131,7 @@ func SetupKeycloakEnvWorkflow(ctx workflow.Context, in SetupKeycloakEnvInput) er
 		return err
 	}
 
-	appDir := filepath.Join(cfg.DestDir, "keycloak", "overlay", in.Env)
+	appDir := filepath.Join(cfg.DestDir, cfg.KeycloakAppDir, "overlay", in.Env)
 	files := []activities.FileWrite{
 		{Path: filepath.Join(appDir, "sso.xml"), Content: setup.XML},
 		{Path: filepath.Join(appDir, "sso.xml.b64"), Content: setup.B64},
@@ -165,4 +171,10 @@ func waitForKeycloakReady(ctx workflow.Context, a *activities.Activities, baseUR
 			return err
 		}
 	}
+}
+
+// keycloakBaseURL is an environment's Keycloak address:
+// https://<prefix>.<project>.<env>.<tld>.
+func keycloakBaseURL(prefix, project, env, tld string) string {
+	return fmt.Sprintf("https://%s.%s.%s.%s", prefix, project, env, tld)
 }

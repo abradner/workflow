@@ -49,9 +49,6 @@ go build ./...
 go test ./...
 ```
 
-the original Ruby repository is outside the Go module: it is a frozen snapshot, and
-`gofmt`/`go build`/`go test` all ignore it. Never "fix" anything in it.
-
 **Review bots**
 
 - **Copilot** (`copilot-pull-request-reviewer`) auto-reviews non-draft PRs on

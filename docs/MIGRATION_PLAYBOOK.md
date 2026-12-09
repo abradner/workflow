@@ -1,9 +1,8 @@
 # Ruby-Runner → Go+Temporal: a reusable migration playbook
 
 **Why this doc exists**: this repo is a from-scratch Go+Temporal rebuild of a Ruby ETL/GitOps tool
-that used a hand-rolled `Runner`/`Orchestrator`/predicate framework (see the original Ruby repository for the
-frozen original, [AGENTS.md](../AGENTS.md#ruby--go-file-map) for the exact file-by-file
-map). The plan is to do the same kind of migration again later, on a different, real Ruby deploy
+that used a hand-rolled `Runner`/`Orchestrator`/predicate framework (the original survives only in
+git history). The plan is to do the same kind of migration again later, on a different, real Ruby deploy
 tool at work. That tool isn't this tool - the domain, the orchestrators, the external services will
 all differ - but the *shape* of the migration won't. This doc pulls the reusable part out of the
 repo-specific part: a concept map, a process, and a set of gotchas that generalize past this

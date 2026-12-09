@@ -21,7 +21,7 @@ Two further documents are narrower in scope:
 
 At the repository root, [README.md](../README.md) is the short front door
 (what the five commands do, how to run one) and [AGENTS.md](../AGENTS.md)
-orients coding agents, including the Ruby→Go file map.
+orients coding agents.
 
 ## The three levels
 

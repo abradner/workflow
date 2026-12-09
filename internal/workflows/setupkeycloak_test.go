@@ -18,11 +18,11 @@ func TestSetupKeycloakWorkflow_DryRunDoesNothing(t *testing.T) {
 	env.RegisterWorkflow(workflows.SetupKeycloakEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", DestDir: "/dest"}
+	cfg := withKeycloakNames(config.Config{Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", DestDir: "/dest"})
 	mockLoadConfig(env, a, cfg)
 
 	// No other activities mocked: SetupKeycloak's provisioning work all
-	// lives in the (Ruby-called) commit phase, which dry-run skips
+	// lives in the commit phase, which dry-run skips
 	// entirely - any activity call here (besides LoadConfig, which always
 	// runs) would fail the test.
 	env.ExecuteWorkflow(workflows.SetupKeycloakWorkflow, workflows.SetupKeycloakInput{DryRun: true})
@@ -42,12 +42,12 @@ func TestSetupKeycloakWorkflow_ProvisionsAReadyEnvironment(t *testing.T) {
 	env.RegisterWorkflow(workflows.SetupKeycloakEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{
+	cfg := withKeycloakNames(config.Config{
 		Environments: []string{"dev4"},
 		ProjectName:  "team-project",
 		TLD:          "f-ck.xyz",
 		DestDir:      "/dest",
-	}
+	})
 	mockLoadConfig(env, a, cfg)
 
 	env.OnActivity(a.CheckKeycloakReady, mock.Anything, mock.Anything).
@@ -87,7 +87,7 @@ func TestSetupKeycloakWorkflow_OneEnvironmentFailingDoesNotStopTheOthers(t *test
 	env.RegisterWorkflow(workflows.SetupKeycloakEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{Environments: []string{"dev-broken", "dev-ok"}, ProjectName: "team-project", TLD: "f-ck.xyz", DestDir: "/dest"}
+	cfg := withKeycloakNames(config.Config{Environments: []string{"dev-broken", "dev-ok"}, ProjectName: "team-project", TLD: "f-ck.xyz", DestDir: "/dest"})
 	mockLoadConfig(env, a, cfg)
 
 	// dev-broken never becomes ready - the workflow gives up after
@@ -114,4 +114,37 @@ func TestSetupKeycloakWorkflow_OneEnvironmentFailingDoesNotStopTheOthers(t *test
 	require.NoError(t, env.GetWorkflowResult(&result))
 	require.Equal(t, 2, result.EnvironmentsAttempted)
 	require.Equal(t, 1, result.EnvironmentsSucceeded, "dev-ok should succeed even though dev-broken never became ready")
+}
+
+// withKeycloakNames fills the Keycloak settings with neutral fixtures.
+func withKeycloakNames(cfg config.Config) config.Config {
+	cfg.KeycloakRealm = "example-realm"
+	cfg.KeycloakClientID = "Example Client"
+	cfg.KeycloakGroupDNs = []string{"CN=Example_Admins", "CN=Example_Team", "CN=Example_ReadOnly"}
+	cfg.KeycloakHostPrefix = "keycloak"
+	cfg.KeycloakAppDir = "keycloak"
+	cfg.KeycloakUserEmailDomain = "example.org"
+	cfg.KeycloakOperatorUsername = "operator"
+	cfg.KeycloakOperatorFirstName = "The"
+	cfg.KeycloakOperatorLastName = "Operator"
+	return cfg
+}
+
+func TestSetupKeycloakWorkflow_MissingKeycloakSettingsFailsClearly(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(workflows.SetupKeycloakEnvWorkflow)
+	var a *activities.Activities
+
+	// No Keycloak settings at all; no other activity may run.
+	mockLoadConfig(env, a, config.Config{Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", DestDir: "/dest"})
+
+	env.ExecuteWorkflow(workflows.SetupKeycloakWorkflow, workflows.SetupKeycloakInput{DryRun: true})
+
+	require.True(t, env.IsWorkflowCompleted())
+	err := env.GetWorkflowError()
+	require.Error(t, err)
+	for _, name := range []string{"KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_HOST_PREFIX", "KEYCLOAK_APP_DIR"} {
+		require.Contains(t, err.Error(), name)
+	}
 }

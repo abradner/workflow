@@ -101,6 +101,7 @@ func (a *Activities) LoadConfig(_ context.Context) (LoadConfigResult, error) {
 	// workflow code on the way to RunKeycloakSetup's own input).
 	cfg.KeycloakAdmin = ""
 	cfg.KeycloakAdminPassword = ""
+	cfg.KeycloakClientSecret = ""
 
 	return LoadConfigResult{Config: *cfg}, nil
 }
@@ -267,6 +268,9 @@ type FetchSamlCredentialsResult struct {
 // FetchSamlCredentials fetches SAML/OIDC material from a Keycloak realm.
 // Credentials is nil (not an error) if the realm couldn't be reached.
 func (a *Activities) FetchSamlCredentials(ctx context.Context, in FetchSamlCredentialsInput) (FetchSamlCredentialsResult, error) {
+	if strings.TrimSpace(in.RealmName) == "" {
+		return FetchSamlCredentialsResult{}, fmt.Errorf("sync-1p needs KEYCLOAK_REALM to be set (see .env.example)")
+	}
 	svc := discoversamlcreds.New(
 		func(baseURL string) discoversamlcreds.KeycloakClient { return a.NewKeycloak(baseURL) },
 		activity.GetLogger(ctx),
@@ -571,9 +575,23 @@ func (a *Activities) RunKeycloakSetup(ctx context.Context, in RunKeycloakSetupIn
 	if err != nil {
 		return RunKeycloakSetupResult{}, fmt.Errorf("loading keycloak credentials: %w", err)
 	}
+	if err := cfg.ValidateKeycloakSetup(); err != nil {
+		return RunKeycloakSetupResult{}, err
+	}
 
 	client := a.NewKeycloak(in.BaseURL)
-	svc := keycloaksetup.New(client, activity.GetLogger(ctx))
+	svc := keycloaksetup.New(client, activity.GetLogger(ctx), keycloaksetup.Settings{
+		RealmName:    cfg.KeycloakRealm,
+		ClientID:     cfg.KeycloakClientID,
+		ClientSecret: cfg.KeycloakClientSecret,
+		GroupDNs:     cfg.KeycloakGroupDNs,
+		EmailDomain:  cfg.KeycloakUserEmailDomain,
+		Operator: keycloaksetup.SeedUser{
+			Username:  cfg.KeycloakOperatorUsername,
+			FirstName: cfg.KeycloakOperatorFirstName,
+			LastName:  cfg.KeycloakOperatorLastName,
+		},
+	})
 
 	descriptors, err := svc.Setup(ctx, cfg.KeycloakAdmin, cfg.KeycloakAdminPassword)
 	if err != nil {

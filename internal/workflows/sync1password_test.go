@@ -22,18 +22,18 @@ func TestSync1PasswordWorkflow_FansOutOneChildPerEnvironment(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{
+	cfg := withKeycloakNames(config.Config{
 		SourceEnv:    "dev4",
 		Environments: []string{"dev4", "dev5"},
 		ProjectName:  "team-project",
 		TLD:          "f-ck.xyz",
 		OPVaultName:  "Tooling",
-	}
+	})
 
 	mockLoadConfig(env, a, cfg)
 
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.MatchedBy(func(in activities.FetchSamlCredentialsInput) bool {
-		return in.BaseURL == "https://keycloak.team-project.dev4.f-ck.xyz"
+		return in.BaseURL == "https://keycloak.team-project.dev4.f-ck.xyz" && in.RealmName == "example-realm"
 	})).Return(activities.FetchSamlCredentialsResult{Credentials: &domain.SamlCredentials{PublicKey: "fresh_key", SSOXML: "<xml/>"}}, nil)
 
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.MatchedBy(func(in activities.FetchSamlCredentialsInput) bool {
@@ -75,7 +75,7 @@ func TestSync1PasswordWorkflow_DryRunStillSyncsPerEnvironment(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"})
 	mockLoadConfig(env, a, cfg)
 
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.Anything).
@@ -111,7 +111,7 @@ func TestSync1PasswordWorkflow_SyncFailureIsNotRetried(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	var a *activities.Activities
 
-	cfg := config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"})
 	mockLoadConfig(env, a, cfg)
 
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.Anything).
@@ -134,7 +134,7 @@ func TestSync1PasswordWorkflow_RefusesToRunWithNoVault(t *testing.T) {
 	env := suite.NewTestWorkflowEnvironment()
 	a := &activities.Activities{}
 
-	cfg := config.Config{SourceEnv: "dev4", Environments: []string{"dev4", "dev5"}, ProjectName: "team-project", TLD: "f-ck.xyz"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev4", Environments: []string{"dev4", "dev5"}, ProjectName: "team-project", TLD: "f-ck.xyz"})
 	mockLoadConfig(env, a, cfg)
 
 	env.ExecuteWorkflow(workflows.Sync1PasswordWorkflow, workflows.Sync1PasswordInput{})
@@ -152,7 +152,7 @@ func TestSync1PasswordWorkflow_DryRunDoesNotRequireAVault(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	a := &activities.Activities{}
 
-	cfg := config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz"})
 	mockLoadConfig(env, a, cfg)
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.Anything).
 		Return(activities.FetchSamlCredentialsResult{}, nil)
@@ -174,7 +174,7 @@ func TestSync1PasswordWorkflow_PruneReachesTheActivity(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	a := &activities.Activities{}
 
-	cfg := config.Config{SourceEnv: "dev3", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev3", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"})
 	mockLoadConfig(env, a, cfg)
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.Anything).
 		Return(activities.FetchSamlCredentialsResult{}, nil)
@@ -198,7 +198,7 @@ func TestSync1PasswordWorkflow_DoesNotPruneByDefault(t *testing.T) {
 	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
 	a := &activities.Activities{}
 
-	cfg := config.Config{SourceEnv: "dev3", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"}
+	cfg := withKeycloakNames(config.Config{SourceEnv: "dev3", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"})
 	mockLoadConfig(env, a, cfg)
 	env.OnActivity(a.FetchSamlCredentials, mock.Anything, mock.Anything).
 		Return(activities.FetchSamlCredentialsResult{}, nil)
@@ -235,4 +235,21 @@ func TestSync1PasswordEnvInput_WireNamesAreStable(t *testing.T) {
 
 	assert.Equal(t, []string{"dev/cache/app-dev3-ro"}, in.ExactSecretNames,
 		"history written before the rename must still decode; empty here means prune-1p deletes those fields")
+}
+
+func TestSync1PasswordWorkflow_MissingKeycloakSettingsFailsClearly(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(workflows.Sync1PasswordEnvWorkflow)
+	var a *activities.Activities
+
+	mockLoadConfig(env, a, config.Config{SourceEnv: "dev4", Environments: []string{"dev4"}, ProjectName: "team-project", TLD: "f-ck.xyz", OPVaultName: "Tooling"})
+
+	env.ExecuteWorkflow(workflows.Sync1PasswordWorkflow, workflows.Sync1PasswordInput{DryRun: true})
+
+	require.True(t, env.IsWorkflowCompleted())
+	err := env.GetWorkflowError()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "KEYCLOAK_REALM")
+	require.Contains(t, err.Error(), "KEYCLOAK_HOST_PREFIX")
 }

@@ -65,6 +65,43 @@ type Config struct {
 	KeycloakAdmin         string `env:"KEYCLOAK_ADMIN" envDefault:"admin"`
 	KeycloakAdminPassword string `env:"KEYCLOAK_ADMIN_PASSWORD" envDefault:"admin"`
 
+	// Keycloak provisioning and lookup. None of these is `required` here:
+	// only setup-keycloak and sync-1p touch Keycloak, and mandating them
+	// would fail `sync`, `setup-argo` and `render-talos`. They are checked
+	// where they are used - see ValidateKeycloakLookup and
+	// ValidateKeycloakSetup.
+	//
+	// KeycloakRealm is the realm every environment provisions and queries.
+	KeycloakRealm string `env:"KEYCLOAK_REALM"`
+	// KeycloakClientID is the OIDC client imported into that realm.
+	KeycloakClientID string `env:"KEYCLOAK_CLIENT_ID"`
+	// KeycloakGroupDNs are the three group names created in the realm, in
+	// the order admin, operator, read-only; the seed users are assigned
+	// to them positionally. Comma-separated, so an entry cannot itself
+	// contain a comma.
+	KeycloakGroupDNs []string `env:"KEYCLOAK_GROUP_DNS" envSeparator:","`
+	// KeycloakClientSecret is the secret given to the imported OIDC
+	// client. Like the admin password it is blanked from LoadConfig's result
+	// and read directly inside RunKeycloakSetup.
+	KeycloakClientSecret string `env:"KEYCLOAK_CLIENT_SECRET"`
+	// KeycloakHostPrefix is the first label of each environment's Keycloak
+	// host: https://<prefix>.<project>.<env>.<tld>.
+	KeycloakHostPrefix string `env:"KEYCLOAK_HOST_PREFIX"`
+	// KeycloakAppDir is the directory under DestDir holding the Keycloak
+	// app, whose overlay/<env>/ receives the exported SAML descriptor.
+	KeycloakAppDir string `env:"KEYCLOAK_APP_DIR"`
+	// KeycloakUserEmailDomain is the domain of the seed users' addresses.
+	// Required by setup-keycloak: no default, so a forgotten value fails
+	// loudly rather than seeding users with placeholder addresses.
+	KeycloakUserEmailDomain string `env:"KEYCLOAK_USER_EMAIL_DOMAIN"`
+	// KeycloakOperator* name the seed user joined to the operator group.
+	// Required by setup-keycloak, with no defaults: a realm that already has
+	// its operator user must keep it, so a forgotten value fails loudly
+	// rather than seeding a second, differently named user.
+	KeycloakOperatorUsername  string `env:"KEYCLOAK_OPERATOR_USERNAME"`
+	KeycloakOperatorFirstName string `env:"KEYCLOAK_OPERATOR_FIRST_NAME"`
+	KeycloakOperatorLastName  string `env:"KEYCLOAK_OPERATOR_LAST_NAME"`
+
 	// ExternalSecretsAPIVersion is parametrized for easy upgrades - not
 	// sourced from the environment, set below.
 	ExternalSecretsAPIVersion string `env:"-"`
@@ -108,5 +145,88 @@ func Load() (*Config, error) {
 	}
 	cfg.AdditionalExactSecrets = exact
 
+	for _, v := range []*string{&cfg.KeycloakRealm, &cfg.KeycloakClientID, &cfg.KeycloakClientSecret,
+		&cfg.KeycloakHostPrefix, &cfg.KeycloakAppDir, &cfg.KeycloakUserEmailDomain,
+		&cfg.KeycloakOperatorUsername, &cfg.KeycloakOperatorFirstName, &cfg.KeycloakOperatorLastName} {
+		*v = strings.TrimSpace(*v)
+	}
+
+	dns := cfg.KeycloakGroupDNs[:0]
+	for _, dn := range cfg.KeycloakGroupDNs {
+		if dn = strings.TrimSpace(dn); dn != "" {
+			dns = append(dns, dn)
+		}
+	}
+	cfg.KeycloakGroupDNs = dns
+
 	return cfg, nil
+}
+
+// KeycloakGroupCount is how many entries KEYCLOAK_GROUP_DNS must hold.
+const KeycloakGroupCount = 3
+
+// ValidateKeycloakLookup checks what sync-1p needs to find an environment's
+// Keycloak and read its SAML public key. It reads no secret field, so it is
+// safe to call on LoadConfig's result inside workflow code.
+func (c Config) ValidateKeycloakLookup() error {
+	return missingVars(map[string]string{
+		"KEYCLOAK_REALM":       c.KeycloakRealm,
+		"KEYCLOAK_HOST_PREFIX": c.KeycloakHostPrefix,
+	}, []string{"KEYCLOAK_REALM", "KEYCLOAK_HOST_PREFIX"}, "sync-1p")
+}
+
+// ValidateKeycloakNames checks every non-secret setting setup-keycloak needs.
+// Like ValidateKeycloakLookup it is safe to call from workflow code.
+func (c Config) ValidateKeycloakNames() error {
+	return c.validateKeycloakSetup(false)
+}
+
+// ValidateKeycloakSetup is ValidateKeycloakNames plus the client secret. Call
+// it only where the secret is actually loaded (activities.RunKeycloakSetup);
+// LoadConfig's result has the secret blanked.
+func (c Config) ValidateKeycloakSetup() error {
+	return c.validateKeycloakSetup(true)
+}
+
+func (c Config) validateKeycloakSetup(withSecret bool) error {
+	order := []string{"KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_HOST_PREFIX", "KEYCLOAK_APP_DIR",
+		"KEYCLOAK_USER_EMAIL_DOMAIN", "KEYCLOAK_OPERATOR_USERNAME", "KEYCLOAK_OPERATOR_FIRST_NAME", "KEYCLOAK_OPERATOR_LAST_NAME"}
+	values := map[string]string{
+		"KEYCLOAK_REALM":               c.KeycloakRealm,
+		"KEYCLOAK_CLIENT_ID":           c.KeycloakClientID,
+		"KEYCLOAK_HOST_PREFIX":         c.KeycloakHostPrefix,
+		"KEYCLOAK_APP_DIR":             c.KeycloakAppDir,
+		"KEYCLOAK_USER_EMAIL_DOMAIN":   c.KeycloakUserEmailDomain,
+		"KEYCLOAK_OPERATOR_USERNAME":   c.KeycloakOperatorUsername,
+		"KEYCLOAK_OPERATOR_FIRST_NAME": c.KeycloakOperatorFirstName,
+		"KEYCLOAK_OPERATOR_LAST_NAME":  c.KeycloakOperatorLastName,
+	}
+	if withSecret {
+		order = append(order, "KEYCLOAK_CLIENT_SECRET")
+		values["KEYCLOAK_CLIENT_SECRET"] = c.KeycloakClientSecret
+	}
+	if err := missingVars(values, order, "setup-keycloak"); err != nil {
+		return err
+	}
+	if strings.ContainsAny(c.KeycloakUserEmailDomain, "@\uff20 \t") {
+		return fmt.Errorf("setup-keycloak needs KEYCLOAK_USER_EMAIL_DOMAIN to be a bare domain (e.g. example.org), not an address or a value with spaces or an at-sign")
+	}
+	if len(c.KeycloakGroupDNs) != KeycloakGroupCount {
+		return fmt.Errorf("setup-keycloak needs KEYCLOAK_GROUP_DNS to hold exactly %d comma-separated entries (admin, operator, read-only), got %d",
+			KeycloakGroupCount, len(c.KeycloakGroupDNs))
+	}
+	return nil
+}
+
+func missingVars(values map[string]string, order []string, command string) error {
+	var missing []string
+	for _, name := range order {
+		if strings.TrimSpace(values[name]) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s needs %s to be set (see .env.example)", command, strings.Join(missing, ", "))
 }

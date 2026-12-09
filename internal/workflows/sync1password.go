@@ -66,6 +66,9 @@ func Sync1PasswordWorkflow(ctx workflow.Context, in Sync1PasswordInput) (Sync1Pa
 	// guard as a backstop, but reaching it means every environment has already
 	// started and fetched SAML credentials before failing identically - N
 	// copies of one error, after N pointless round trips.
+	if err := cfg.ValidateKeycloakLookup(); err != nil {
+		return Sync1PasswordResult{}, err
+	}
 	if !in.DryRun && cfg.OPVaultName == "" {
 		return Sync1PasswordResult{}, fmt.Errorf(
 			"OP_VAULT_NAME is not set: sync-1p needs a target vault, or items land in the operator's personal vault")
@@ -84,6 +87,8 @@ func Sync1PasswordWorkflow(ctx workflow.Context, in Sync1PasswordInput) (Sync1Pa
 			SourceEnv:        cfg.SourceEnv,
 			TargetEnv:        env,
 			TLD:              cfg.TLD,
+			KeycloakRealm:    cfg.KeycloakRealm,
+			KeycloakHost:     cfg.KeycloakHostPrefix,
 			DryRun:           in.DryRun,
 		})
 	}
@@ -141,7 +146,11 @@ type Sync1PasswordEnvInput struct {
 	SourceEnv string
 	TargetEnv string
 	TLD       string
-	DryRun    bool
+	// KeycloakRealm and KeycloakHost (the host's first label) locate the
+	// environment's Keycloak. Neither is secret.
+	KeycloakRealm string
+	KeycloakHost  string
+	DryRun        bool
 }
 
 // Sync1PasswordEnvResult summarizes what Sync1PasswordEnvWorkflow did for
@@ -158,9 +167,9 @@ func Sync1PasswordEnvWorkflow(ctx workflow.Context, in Sync1PasswordEnvInput) (S
 	logger := workflow.GetLogger(ctx)
 	var a *activities.Activities
 
-	baseURL := fmt.Sprintf("https://keycloak.%s.%s.%s", in.ProjectName, in.TargetEnv, in.TLD)
+	baseURL := keycloakBaseURL(in.KeycloakHost, in.ProjectName, in.TargetEnv, in.TLD)
 	fetched, err := runActivity[activities.FetchSamlCredentialsResult](ctx, a.FetchSamlCredentials, activities.FetchSamlCredentialsInput{
-		RealmName: "example-realm",
+		RealmName: in.KeycloakRealm,
 		BaseURL:   baseURL,
 	})
 	if err != nil {

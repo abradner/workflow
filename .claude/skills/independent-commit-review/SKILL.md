@@ -94,8 +94,7 @@ process unsolicited; it is invoked, not inferred.
 
    `-count=1` defeats the test cache, which will otherwise report a pass for
    code that no longer exists in that arrangement. `-shuffle=on` catches
-   order-dependence introduced while amending. the original Ruby repository is outside the Go
-   module and is not covered by any of these — never "fix" anything in it.
+   order-dependence introduced while amending.
 
    Then point the real branch at the rebuilt history, keeping the snapshot
    branch from step 1.
