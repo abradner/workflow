@@ -319,6 +319,8 @@ func TestErrorMapping(t *testing.T) {
 				return err
 			},
 			"CreatePipeline": func() error { _, err := c.CreatePipeline(ctx, project, "main", nil); return err },
+			"RetryJob":       func() error { _, err := c.RetryJob(ctx, project, 1); return err },
+			"PlayJob":        func() error { _, err := c.PlayJob(ctx, project, 1); return err },
 		}
 		for name, call := range calls {
 			err := call()

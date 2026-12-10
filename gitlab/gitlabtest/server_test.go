@@ -49,3 +49,66 @@ func TestMergeBase_StatusCodesMatchGitLab(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, code, "two unknown refs")
 	assert.Equal(t, "Could not find refs: gone1, gone2", body["message"])
 }
+
+func call(t *testing.T, method, url string) (int, any) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	var body any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	return resp.StatusCode, body
+}
+
+// Retry and play answer the way GitLab does (lib/api/ci/jobs.rb): a retry is a
+// new job that replaces the old one in the pipeline's job list; a refused retry
+// is 403 "Job is not retryable", a refused play 400 "Unplayable Job".
+func TestJobRetryAndPlay(t *testing.T) {
+	srv := gitlabtest.New(t)
+	srv.Project("group/demo").
+		AddJob(7, gitlabtest.JobSpec{ID: 70, Name: "build", Stage: "build", Status: "failed"}).
+		AddJob(7, gitlabtest.JobSpec{ID: 71, Name: "deploy", Stage: "deploy", Status: "manual"}).
+		AddJob(7, gitlabtest.JobSpec{ID: 9000, Name: "lint", Stage: "test", Status: "running"})
+	base := srv.URL() + "/api/v4/projects/" + url.PathEscape("group/demo")
+
+	code, body := call(t, http.MethodPost, base+"/jobs/70/retry")
+	require.Equal(t, http.StatusCreated, code)
+	nj := body.(map[string]any)
+	assert.Equal(t, float64(9001), nj["id"], "a new ID above every registered job")
+	assert.Equal(t, "build", nj["name"])
+	assert.Equal(t, "build", nj["stage"])
+	assert.Equal(t, "pending", nj["status"])
+	assert.Equal(t, float64(7), nj["pipeline"].(map[string]any)["id"])
+
+	_, list := call(t, http.MethodGet, base+"/pipelines/7/jobs?per_page=100")
+	var ids []float64
+	for _, j := range list.([]any) {
+		ids = append(ids, j.(map[string]any)["id"].(float64))
+	}
+	assert.Equal(t, []float64{71, 9000, 9001}, ids, "retried job hidden by default")
+	_, list = call(t, http.MethodGet, base+"/pipelines/7/jobs?per_page=100&include_retried=true")
+	assert.Len(t, list, 4)
+
+	code, body = call(t, http.MethodPost, base+"/jobs/70/retry")
+	assert.Equal(t, http.StatusForbidden, code, "already retried")
+	assert.Equal(t, "403 Forbidden - Job is not retryable", body.(map[string]any)["message"])
+	code, _ = call(t, http.MethodPost, base+"/jobs/9000/retry")
+	assert.Equal(t, http.StatusForbidden, code, "still running")
+
+	code, body = call(t, http.MethodPost, base+"/jobs/71/play")
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "pending", body.(map[string]any)["status"])
+	code, body = call(t, http.MethodPost, base+"/jobs/71/play")
+	assert.Equal(t, http.StatusBadRequest, code, "no longer manual")
+	assert.Equal(t, "400 Bad request - Unplayable Job", body.(map[string]any)["message"])
+
+	code, _ = call(t, http.MethodPost, base+"/jobs/12345/play")
+	assert.Equal(t, http.StatusNotFound, code)
+
+	assert.Equal(t, []gitlabtest.JobAction{
+		{Project: "group/demo", Action: "retry", JobID: 70, NewJobID: 9001},
+		{Project: "group/demo", Action: "play", JobID: 71, NewJobID: 71},
+	}, srv.JobActions(), "only successful actions are recorded")
+}

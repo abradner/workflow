@@ -16,7 +16,7 @@
 //     error is stored in plaintext.
 //   - The client does not retry. Retry policy belongs to the activity options;
 //     two layers of retry multiply, and a retried non-idempotent POST
-//     (CreatePipeline) would be wrong.
+//     (CreatePipeline, RetryJob, PlayJob) would be wrong.
 package gitlab
 
 import (

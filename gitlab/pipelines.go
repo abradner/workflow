@@ -134,7 +134,7 @@ func (c *Client) Jobs(ctx context.Context, project string, pipelineID int64) ([]
 	}
 	out := make([]Job, 0, len(got))
 	for _, j := range got {
-		out = append(out, Job{ID: j.ID, Name: j.Name, Stage: j.Stage, Status: j.Status})
+		out = append(out, toJob(j))
 	}
 	sort.SliceStable(out, func(i, k int) bool { return out[i].ID < out[k].ID })
 	return out, nil

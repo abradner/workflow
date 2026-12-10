@@ -171,7 +171,7 @@ A plain Go GitLab adapter over `gitlab.com/gitlab-org/api/client-go`, exported
 for reuse; a consumer wraps its methods in activities. It imports no Temporal.
 Operations: commits (single, newest-on-paths, range with path filter),
 pipelines for a commit and `BestPipeline` selection, downstream pipeline via
-bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`. Merge-request lookups:
+bridges, jobs, `CreatePipeline`, `RetryJob`, `PlayJob`, and `MatchInJobTrace`. Merge-request lookups:
 `MergeRequestsForCommit` (all MRs containing a commit, all pages),
 `MergeRequestsBySourceBranch` (by branch and state) and `MergeRequestByIID`,
 all returning `MergeRequest`; `IsAncestor`, `MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
@@ -189,7 +189,15 @@ Invariants worth knowing before you change it:
 - **No retries inside.** The client is built with `WithoutRetries`; retry
   policy belongs to the activity options. `CreatePipeline` is not idempotent,
   so its activity must use non-retrying options and reconcile through
-  `PipelinesForCommit`.
+  `PipelinesForCommit`. `RetryJob` and `PlayJob` (since v0.7.0) are the same:
+  non-idempotent writes, never retried by the client, reconciled through `Jobs`.
+- **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
+  creates (a different ID; the old one is hidden from the pipeline's job list).
+  A job whose state refuses the operation is `ErrNotRetryable` (GitLab 403
+  "Job is not retryable", or 422) or `ErrNotPlayable` (400 "Unplayable Job", or
+  422), not `ErrUnauthorized`. GitLab uses 403 for both a refused retry and a
+  missing permission, so the server message decides; a plain 403 stays
+  `ErrUnauthorized`.
 - **History-safety of `MatchInJobTrace`.** Job logs contain secrets and
   anything an activity returns or fails with lands in event history, so the
   raw log never leaves the function: only the first capture group (or whole
@@ -254,7 +262,10 @@ Invariants worth knowing before you change it:
 (commits with parents/paths/messages, `from..to` ranges, `until`, merge requests
 by commit, branch and IID via `AddMergeRequest`, merge base (400 for an
 unknown ref, 404 for unrelated histories, as GitLab does), pipelines, bridges,
-jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
+jobs, traces, `POST /pipeline`, and since v0.7.0 job retry and play: `failed`,
+`canceled` and `success` jobs retry into a new pending job, `manual` jobs play
+to pending, anything else gets GitLab's refusal, and successes are recorded in
+`JobActions`) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Like git, it resolves a unique SHA prefix of four or more
 characters in any case (since v0.5.0), so a consumer test that relied on a

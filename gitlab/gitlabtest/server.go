@@ -8,7 +8,8 @@
 // bugs: offset pagination with X-Next-Page (and a deliberately small default
 // page size so unpaginated clients fail), revision ranges ("a..b") and path
 // filtering and an inclusive "until" bound on the commit list, merge requests
-// by commit, 404 JSON bodies, and token checking.
+// by commit, job retry (a new job ID) and play (manual to pending) with
+// GitLab's refusal statuses, 404 JSON bodies, and token checking.
 //
 // Names used in examples are synthetic (acme/app, gitlab.example.com).
 package gitlabtest
@@ -43,6 +44,8 @@ type Server struct {
 	requests  []string
 	created   []CreatedPipeline
 	nextPipID int64
+	nextJobID int64
+	jobActs   []JobAction
 }
 
 type fault struct {
@@ -61,10 +64,20 @@ type CreatedPipeline struct {
 	ID      int64
 }
 
+// JobAction records a successful retry or play made through the fake's POST
+// endpoints. Action is "retry" or "play". For a retry NewJobID is the job the
+// fake created; for a play it equals JobID (the job itself moved to pending).
+type JobAction struct {
+	Project  string
+	Action   string
+	JobID    int64
+	NewJobID int64
+}
+
 // New starts a fake GitLab and registers its shutdown with t.
 func New(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{projects: map[string]*Project{}, nextPipID: 1000}
+	s := &Server{projects: map[string]*Project{}, nextPipID: 1000, nextJobID: 5000}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -121,6 +134,14 @@ func (s *Server) CreatedPipelines() []CreatedPipeline {
 	return append([]CreatedPipeline(nil), s.created...)
 }
 
+// JobActions returns the successful retries and plays so far, in order.
+// Refused attempts are not recorded (Requests shows them).
+func (s *Server) JobActions() []JobAction {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]JobAction(nil), s.jobActs...)
+}
+
 // Project returns the project registered at path (e.g. "acme/app"), creating
 // it if needed.
 func (s *Server) Project(path string) *Project {
@@ -129,7 +150,7 @@ func (s *Server) Project(path string) *Project {
 	if p, ok := s.projects[path]; ok {
 		return p
 	}
-	p := &Project{srv: s, path: path, refs: map[string]string{}, traces: map[int64]string{}}
+	p := &Project{srv: s, path: path, refs: map[string]string{}, tags: map[string]bool{}, traces: map[int64]string{}, retried: map[int64]bool{}}
 	s.projects[path] = p
 	return p
 }
@@ -202,7 +223,9 @@ type Project struct {
 	mrs       []mergeRequest
 	bridges   map[int64][]bridge
 	jobs      map[int64][]JobSpec
+	retried   map[int64]bool // job IDs superseded by a retry
 	traces    map[int64]string
+	tags      map[string]bool // names in refs that are tags, not branches
 }
 
 // AddCommit registers a commit. A zero At defaults to a time that increases
@@ -269,7 +292,13 @@ func (p *Project) AddBridge(pipelineID int64, name string, downstream *PipelineS
 	return p
 }
 
-// AddJob registers a job on pipelineID.
+// AddJob registers a job on pipelineID. Status drives the job endpoints:
+// "failed", "canceled" and "success" jobs can be retried (POST
+// /jobs/:id/retry makes a new pending job with the same name and stage on the
+// same pipeline, hides the old one from the pipeline's job list as GitLab
+// does, and answers anything else 403 "Job is not retryable"); a "manual" job
+// can be played (POST /jobs/:id/play moves it to pending; anything else is
+// 400 "Unplayable Job").
 func (p *Project) AddJob(pipelineID int64, j JobSpec) *Project {
 	p.srv.mu.Lock()
 	defer p.srv.mu.Unlock()
@@ -447,10 +476,20 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, parts []string) 
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "pipelines" && parts[2] == "jobs":
 		id, _ := strconv.ParseInt(parts[1], 10, 64)
 		var out []any
+		includeRetried := r.URL.Query().Get("include_retried") == "true"
 		for _, j := range p.jobs[id] {
-			out = append(out, map[string]any{"id": j.ID, "name": j.Name, "stage": j.Stage, "status": j.Status})
+			if p.retried[j.ID] && !includeRetried {
+				continue
+			}
+			out = append(out, jobJSON(id, j))
 		}
 		paginate(w, r, out)
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "retry":
+		id, _ := strconv.ParseInt(parts[1], 10, 64)
+		p.retryJob(w, id)
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "play":
+		id, _ := strconv.ParseInt(parts[1], 10, 64)
+		p.playJob(w, id)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "trace":
 		id, _ := strconv.ParseInt(parts[1], 10, 64)
 		t, ok := p.traces[id]
@@ -623,6 +662,70 @@ func (p *Project) createPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	p.srv.created = append(p.srv.created, CreatedPipeline{Project: p.path, Ref: body.Ref, Vars: vars, ID: ps.ID})
 	writeJSON(w, 201, pipelineJSON(p, ps))
+}
+
+// findJob returns the pipeline and index of job id.
+func (p *Project) findJob(id int64) (pipelineID int64, idx int, ok bool) {
+	for pid, js := range p.jobs {
+		for i, j := range js {
+			if j.ID == id {
+				return pid, i, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func (p *Project) retryJob(w http.ResponseWriter, id int64) {
+	pid, i, ok := p.findJob(id)
+	if !ok {
+		notFound(w)
+		return
+	}
+	old := p.jobs[pid][i]
+	switch old.Status {
+	case "failed", "canceled", "success":
+	default:
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "403 Forbidden - Job is not retryable"})
+		return
+	}
+	if p.retried[id] {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "403 Forbidden - Job is not retryable"})
+		return
+	}
+	// Job IDs are instance-wide in GitLab: never reuse one registered anywhere.
+	for _, proj := range p.srv.projects {
+		for _, js := range proj.jobs {
+			for _, j := range js {
+				p.srv.nextJobID = max(p.srv.nextJobID, j.ID)
+			}
+		}
+	}
+	p.srv.nextJobID++
+	nj := JobSpec{ID: p.srv.nextJobID, Name: old.Name, Stage: old.Stage, Status: "pending"}
+	p.jobs[pid] = append(p.jobs[pid], nj)
+	p.retried[id] = true
+	p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "retry", JobID: id, NewJobID: nj.ID})
+	writeJSON(w, http.StatusCreated, jobJSON(pid, nj))
+}
+
+func (p *Project) playJob(w http.ResponseWriter, id int64) {
+	pid, i, ok := p.findJob(id)
+	if !ok {
+		notFound(w)
+		return
+	}
+	if p.jobs[pid][i].Status != "manual" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "400 Bad request - Unplayable Job"})
+		return
+	}
+	p.jobs[pid][i].Status = "pending"
+	p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "play", JobID: id, NewJobID: id})
+	writeJSON(w, http.StatusOK, jobJSON(pid, p.jobs[pid][i]))
+}
+
+func jobJSON(pipelineID int64, j JobSpec) map[string]any {
+	return map[string]any{"id": j.ID, "name": j.Name, "stage": j.Stage, "status": j.Status, "pipeline": map[string]any{"id": pipelineID}}
 }
 
 func commitJSON(p *Project, c CommitSpec) map[string]any {
