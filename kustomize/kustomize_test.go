@@ -207,6 +207,11 @@ func TestSetAnnotationGolden(t *testing.T) {
 		{"kust_none_no_newline.yaml", "deploy/revision", "1.0"},
 		{"kust_crlf.yaml", "deploy/revision", "def67890"},
 		{"kust_insert_no_newline.yaml", "deploy/revision", "def67890"},
+		// Quote style survives a value plain YAML could not carry.
+		{"kust_styles.yaml", "deploy/at", "2026-12-08T01:44:03Z"},
+		{"kust_styles.yaml", "deploy/note", "2026-12-08T01:44:03Z"},
+		{"kust_styles.yaml", "deploy/plain", "2026-12-08T01:44:03Z"},
+		{"kust_styles.yaml", "deploy/tier", "it's"},
 	}
 	for _, c := range cases {
 		name := strings.TrimSuffix(c.fixture, ".yaml") + "__" + strings.NewReplacer("/", "_").Replace(c.key) + ".yaml"
@@ -248,7 +253,7 @@ func TestWriteScalarRoundTrips(t *testing.T) {
 		"1.0", "true", "yes", "on", "~", "null", "0x1F", "010", "2026-01-01",
 		"a: b", "#x", "-x", "*a", "&a", "!x", "%x", "@x", "`x", "{a", "[a",
 		"'q'", `"q"`, " lead", "trail ", "é", "", "a b", "yes", "0b101", "017", "1:30", "n",
-		"a #b", "a\nb", "a\tb", "\u0085", "x y", "back\\slash", "- a", "? a", "|", ">", "=", "<<", "plain",
+		"a #b", "a\nb", "a\tb", "\u0085", "x\u2028y", "back\\slash", "- a", "? a", "|", ">", "=", "<<", "plain",
 		"registry.example.com/demo:1.0.0-abc12345", "it's",
 	}
 	styles := map[string]yaml.Style{"plain": 0, "single": kustomize.SingleQuoted, "double": kustomize.DoubleQuoted}
@@ -280,7 +285,67 @@ func TestWriteScalarChoosesPlainOrQuoted(t *testing.T) {
 	assert.Equal(t, `'acme/app:1'`, kustomize.WriteScalar("acme/app:1", kustomize.SingleQuoted))
 	assert.Equal(t, `'it''s'`, kustomize.WriteScalar("it's", kustomize.SingleQuoted))
 	assert.Equal(t, `"acme/app:1"`, kustomize.WriteScalar("acme/app:1", kustomize.DoubleQuoted))
-	assert.Equal(t, `"1.0"`, kustomize.WriteScalar("1.0", kustomize.SingleQuoted))
+	assert.Equal(t, `'1.0'`, kustomize.WriteScalar("1.0", kustomize.SingleQuoted))
+}
+
+// A single-quoted original stays single-quoted whenever single quotes can
+// carry the value, including values that could not be written plain; only a
+// line break or control character forces double quotes. A double-quoted
+// original stays double-quoted; a plain one is quoted (double) only if needed.
+func TestWriteScalarKeepsQuoteStyle(t *testing.T) {
+	cases := []struct{ in, plain, single, double string }{
+		{"acme/app:1", "acme/app:1", `'acme/app:1'`, `"acme/app:1"`},
+		{"2026-12-08T01:44:03Z", `"2026-12-08T01:44:03Z"`, `'2026-12-08T01:44:03Z'`, `"2026-12-08T01:44:03Z"`},
+		{"2026-01-01", `"2026-01-01"`, `'2026-01-01'`, `"2026-01-01"`},
+		{"yes", `"yes"`, `'yes'`, `"yes"`},
+		{"Off", `"Off"`, `'Off'`, `"Off"`},
+		{"true", `"true"`, `'true'`, `"true"`},
+		{"~", `"~"`, `'~'`, `"~"`},
+		{"1.0", `"1.0"`, `'1.0'`, `"1.0"`},
+		{"017", `"017"`, `'017'`, `"017"`},
+		{"1:30", `"1:30"`, `'1:30'`, `"1:30"`},
+		{"#x", `"#x"`, `'#x'`, `"#x"`},
+		{"*a", `"*a"`, `'*a'`, `"*a"`},
+		{"- a", `"- a"`, `'- a'`, `"- a"`},
+		{"a: b", `"a: b"`, `'a: b'`, `"a: b"`},
+		{"'q'", `"'q'"`, `'''q'''`, `"'q'"`},
+		{`"q"`, `"\"q\""`, `'"q"'`, `"\"q\""`},
+		{" lead", `" lead"`, `' lead'`, `" lead"`},
+		{"", `""`, `''`, `""`},
+		{`back\slash`, `back\slash`, `'back\slash'`, `"back\\slash"`},
+		{"é", "é", `'é'`, `"é"`},
+		// Single quotes cannot carry these: fall back to double quotes.
+		{"a\nb", `"a\nb"`, `"a\nb"`, `"a\nb"`},
+		{"a\rb", `"a\rb"`, `"a\rb"`, `"a\rb"`},
+		{"a\x01b", `"a\u0001b"`, `"a\u0001b"`, `"a\u0001b"`},
+		{"x\u0085y", `"x\u0085y"`, `"x\u0085y"`, `"x\u0085y"`},
+		{"x\u2028y", `"x\u2028y"`, `"x\u2028y"`, `"x\u2028y"`},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.plain, kustomize.WriteScalar(c.in, 0), "plain %q", c.in)
+		assert.Equal(t, c.single, kustomize.WriteScalar(c.in, kustomize.SingleQuoted), "single %q", c.in)
+		assert.Equal(t, c.double, kustomize.WriteScalar(c.in, kustomize.DoubleQuoted), "double %q", c.in)
+	}
+}
+
+// Both splice paths keep a single-quoted original's style, and nothing but
+// the edited value changes.
+func TestSingleQuotedStyleSurvivesBothSetters(t *testing.T) {
+	src := readFixture(t, "kust_styles.yaml")
+	k, err := kustomize.ParseKustomization(src)
+	require.NoError(t, err)
+	require.NoError(t, k.SetAnnotation("deploy/at", "2026-12-08T01:44:03Z"))
+	assert.Equal(t,
+		strings.Replace(string(src), "'2026-01-01T00:00:00Z'", "'2026-12-08T01:44:03Z'", 1),
+		string(k.Bytes()))
+
+	src = readFixture(t, "json6902_single_quoted.yaml")
+	p, err := kustomize.ParsePatchFile(src)
+	require.NoError(t, err)
+	require.NoError(t, p.SetContainerImage("1.0"))
+	assert.Equal(t,
+		strings.Replace(string(src), "'registry.example.com/demo:1.0.0-abc12345'", "'1.0'", 1),
+		string(p.Bytes()))
 }
 
 func TestDuplicateKeysRefused(t *testing.T) {

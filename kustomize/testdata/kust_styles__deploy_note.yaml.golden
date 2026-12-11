@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+commonAnnotations:
+  deploy/at: '2026-01-01T00:00:00Z' # stamped
+  deploy/note: "2026-12-08T01:44:03Z"
+  deploy/plain: abc12345
+  deploy/tier: 'api'
+
+resources:
+  - ../base

@@ -201,7 +201,7 @@ Invariants worth knowing before you change it:
   `ErrOutcomeUnknown` ("check before sending again"), which deliberately does
   not match `ErrTransient`: a 5xx or 408, a timeout, a dropped connection, the
   caller's context cancelled or expired mid-request (still matching
-  `context.Canceled` / `DeadlineExceeded`), a 2xx or 304 whose body cannot be
+  `context.Canceled` / `DeadlineExceeded`), a 2xx whose body cannot be
   decoded, and any other error a transport returns. A custom transport
   (`WithHTTPClient`) is classed the same way. **Behaviour change in
   v0.7.0:** `CreatePipeline` used to return `ErrTransient` for these; a caller
@@ -212,7 +212,14 @@ Invariants worth knowing before you change it:
   `ErrOutcomeUnknown`. Writes also no longer follow redirects (with the default
   client or a caller's own `CheckRedirect`, which still governs reads): a 3xx
   to a write is `ErrOutcomeUnknown`. In v0.7.0 a followed redirect whose next
-  hop failed to dial made a received write look unsent.
+  hop failed to dial made a received write look unsent. **Since v0.7.2:** a
+  304 to a write is classed by the general 3xx rule (still
+  `ErrOutcomeUnknown`), and the message of every 3xx error on a write changes
+  from "redirect not followed for a write" to "3xx not followed for a write"
+  (match on `errors.Is(err, ErrOutcomeUnknown)` and the `Status` field, never
+  on the text). Also a connection reset after the request was read
+  is pinned by a test as `ErrOutcomeUnknown`: only a failed *dial* counts as
+  unsent.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
   creates (a different ID; the old one is hidden from the pipeline's job list).
   `PlayJob` returns the same job for a manual or scheduled job, but a finished

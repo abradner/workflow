@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,6 +403,9 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			err := call()
 			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
 			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+			var e *gitlab.Error
+			require.ErrorAs(t, err, &e, name)
+			assert.Equal(t, http.StatusNotModified, e.Status, name)
 		}
 	})
 	t.Run("connection dropped after the request was read is ErrOutcomeUnknown", func(t *testing.T) {
@@ -422,6 +427,58 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
 		}
 		assert.Equal(t, int32(3), posts.Load(), "each write was read by the server exactly once")
+	})
+	t.Run("connection reset after the request was read is ErrOutcomeUnknown", func(t *testing.T) {
+		// The server reads the whole POST, then aborts with RST: the client
+		// gets a *net.OpError (a read, not a dial) after the write was sent.
+		// An OpError is pre-send only when its Op is "dial".
+		var posts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			posts.Add(1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetLinger(0)
+			}
+			conn.Close()
+		}))
+		defer srv.Close()
+
+		var seen []error
+		var mu sync.Mutex
+		base := &http.Transport{DisableKeepAlives: true}
+		recording := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := base.RoundTrip(r)
+			mu.Lock()
+			seen = append(seen, err)
+			mu.Unlock()
+			return resp, err
+		})
+		clients := map[string][]gitlab.Option{
+			"default client":      nil,
+			"recording transport": {gitlab.WithHTTPClient(&http.Client{Transport: recording})},
+		}
+		for cname, opts := range clients {
+			posts.Store(0)
+			c, err := gitlab.New(srv.URL, testToken, opts...)
+			require.NoError(t, err)
+			for name, call := range writes(c) {
+				err := call()
+				assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, cname+" "+name)
+				assert.NotErrorIs(t, err, gitlab.ErrTransient, cname+" "+name)
+			}
+			assert.Equal(t, int32(3), posts.Load(), "%s: each write was read by the server exactly once", cname)
+		}
+		// The scenario is the one under test: a post-send OpError, not a dial.
+		require.Len(t, seen, 3)
+		for _, err := range seen {
+			var oe *net.OpError
+			require.ErrorAs(t, err, &oe)
+			assert.NotEqual(t, "dial", oe.Op, "%v", err)
+		}
 	})
 	t.Run("a custom transport that sends, then fails, is ErrOutcomeUnknown", func(t *testing.T) {
 		// A transport that does not fire httptrace hooks (it sends on a
