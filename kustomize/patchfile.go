@@ -281,6 +281,9 @@ func (p *PatchFile) jsonImageNode(index int) (*yaml.Node, error) {
 // container image to replace is refused with ErrUnsupported, as is one where
 // the container cannot be chosen unambiguously.
 func (p *PatchFile) SetContainerImage(image string) error {
+	if err := checkText(image); err != nil {
+		return err
+	}
 	n, err := p.imageNode(0)
 	if err != nil {
 		return err

@@ -82,6 +82,12 @@ func (k *Kustomization) SetAnnotation(key, value string) error {
 	if key == "" {
 		return errors.New("kustomize: empty annotation key")
 	}
+	if err := checkText(key); err != nil {
+		return err
+	}
+	if err := checkText(value); err != nil {
+		return err
+	}
 	var (
 		out []byte
 		err error

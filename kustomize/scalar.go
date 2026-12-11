@@ -1,13 +1,29 @@
 package kustomize
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
+
+// checkText refuses a value that cannot be written as YAML text. Invalid UTF-8
+// would be written as raw bytes (single-quoted) or silently replaced with
+// U+FFFD (double-quoted), and U+FFFE and U+FFFF are rejected by yaml.v3 when
+// the edited file is read back, so none of them is written.
+func checkText(s string) error {
+	if !utf8.ValidString(s) {
+		return errors.New("kustomize: value is not valid UTF-8")
+	}
+	if strings.ContainsAny(s, "￾￿") {
+		return errors.New("kustomize: value contains U+FFFE or U+FFFF, which YAML does not allow")
+	}
+	return nil
+}
 
 // writeScalar renders s as YAML scalar text. s is written plain when YAML
 // reads that text back as exactly the string s; otherwise it is double-quoted.

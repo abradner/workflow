@@ -233,6 +233,29 @@ func TestNonASCIIOffsets(t *testing.T) {
 	assert.Equal(t, "commonAnnotations:\n  ключ: новое\n  über: neu\n", string(k.Bytes()))
 }
 
+// Values that cannot be written as YAML text are refused before any edit, so
+// the file is left exactly as it was.
+func TestSetAnnotationRefusesUnwritableText(t *testing.T) {
+	k, err := kustomize.ParseKustomization(readFixture(t, "kust_existing.yaml"))
+	require.NoError(t, err)
+	before := k.Bytes()
+	for _, v := range []string{"bad\xffbyte", "bad\uFFFEchar", "bad\uFFFFchar"} {
+		assert.Error(t, k.SetAnnotation("deploy/revision", v), "value %q", v)
+	}
+	assert.Error(t, k.SetAnnotation("bad\xffkey", "ok"))
+	assert.Equal(t, before, k.Bytes())
+}
+
+func TestSetContainerImageRefusesUnwritableText(t *testing.T) {
+	src := "- op: replace\n  path: /spec/template/spec/containers/0/image\n  value: acme/a:1\n"
+	p, err := kustomize.ParsePatchFile([]byte(src))
+	require.NoError(t, err)
+	for _, img := range []string{"acme/a:\xff", "acme/a:\uFFFE", "acme/a:\uFFFF"} {
+		assert.Error(t, p.SetContainerImage(img), "image %q", img)
+	}
+	assert.Equal(t, src, string(p.Bytes()))
+}
+
 func TestAnnotationLookup(t *testing.T) {
 	k, err := kustomize.ParseKustomization(readFixture(t, "kust_existing.yaml"))
 	require.NoError(t, err)
