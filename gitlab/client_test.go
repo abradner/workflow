@@ -403,6 +403,9 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			err := call()
 			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
 			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+			var e *gitlab.Error
+			require.ErrorAs(t, err, &e, name)
+			assert.Equal(t, http.StatusNotModified, e.Status, name)
 		}
 	})
 	t.Run("connection dropped after the request was read is ErrOutcomeUnknown", func(t *testing.T) {

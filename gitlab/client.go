@@ -314,13 +314,12 @@ func (c *Client) statusError(op string, status int, msg string) error {
 // does not rely on httptrace hooks, which a custom transport (WithHTTPClient)
 // need not fire.
 //
-//   - a 2xx or 304 whose body could not be read or decoded: ErrOutcomeUnknown
-//     (it probably succeeded, but the result is lost; 304 is no answer to a
-//     POST at all);
+//   - a 2xx whose body could not be read or decoded: ErrOutcomeUnknown (it
+//     probably succeeded, but the result is lost);
 //   - a 429: wrap's ErrTransient (refused before processing);
 //   - a 5xx or 408: ErrOutcomeUnknown;
-//   - any other 3xx: ErrOutcomeUnknown (writes never follow redirects; see
-//     asWrite);
+//   - a 3xx: ErrOutcomeUnknown (writes never follow redirects; see asWrite;
+//     a 304 is no answer to a POST at all);
 //   - any other status: wrap's answer (GitLab decided; nothing ambiguous);
 //   - no status, failed before sending (not a transport error at all, a
 //     failed dial, a refused certificate, an unsupported scheme): wrap's
@@ -339,7 +338,7 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response) error {
 		status = e.Status
 	}
 	switch {
-	case (status >= 200 && status < 300) || status == http.StatusNotModified:
+	case status >= 200 && status < 300:
 		return &Error{Op: op, Status: status, Msg: "response could not be read", kind: ErrOutcomeUnknown}
 	case status == http.StatusTooManyRequests:
 		return w
@@ -350,7 +349,7 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response) error {
 		}
 		return &Error{Op: op, Status: status, Msg: msg, kind: ErrOutcomeUnknown}
 	case status >= 300 && status < 400:
-		return &Error{Op: op, Status: status, Msg: "redirect not followed for a write", kind: ErrOutcomeUnknown}
+		return &Error{Op: op, Status: status, Msg: "3xx not followed for a write", kind: ErrOutcomeUnknown}
 	case status != 0, failedBeforeSending(err):
 		return w
 	}
