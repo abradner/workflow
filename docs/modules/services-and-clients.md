@@ -194,18 +194,22 @@ Invariants worth knowing before you change it:
   `PipelinesForCommit`. `RetryJob` and `PlayJob` (since v0.7.0) are the same:
   non-idempotent writes, never retried by the client, reconciled through `Jobs`.
 - **A write that may have landed is `ErrOutcomeUnknown`, never `ErrTransient`.**
-  For `CreatePipeline`, `RetryJob` and `PlayJob`, the call is classed by
-  whether the request may have reached GitLab (an `httptrace` hook records
-  whether it got a connection): a 5xx, a timeout, a dropped connection, the
-  caller's context cancelled or expired after connecting (still matching
-  `context.Canceled` / `DeadlineExceeded`), or a 2xx whose body cannot be
-  decoded all wrap `ErrOutcomeUnknown` ("check before sending again"), which
-  deliberately does not match `ErrTransient`. A write that cannot have taken
-  effect (a 429, a failed dial, a context cancelled before connecting) keeps
-  its ordinary classification. **Behaviour change in
+  For `CreatePipeline`, `RetryJob` and `PlayJob`, only a failure that
+  positively shows nothing took effect keeps its ordinary classification: a
+  429, a context already done when the call starts, a failed dial, a refused
+  certificate. Everything else that may have reached GitLab wraps
+  `ErrOutcomeUnknown` ("check before sending again"), which deliberately does
+  not match `ErrTransient`: a 5xx or 408, a timeout, a dropped connection, the
+  caller's context cancelled or expired mid-request (still matching
+  `context.Canceled` / `DeadlineExceeded`), a 2xx or 304 whose body cannot be
+  decoded, and any other error a transport returns. A custom transport
+  (`WithHTTPClient`) is classed the same way. **Behaviour change in
   v0.7.0:** `CreatePipeline` used to return `ErrTransient` for these; a caller
   that retried on `errors.Is(err, ErrTransient)` no longer retries them and
-  should reconcile instead.
+  should reconcile instead. **v0.7.1:** the v0.7.0 classification relied on an
+  `httptrace` connection hook, so a custom transport that never fired it made a
+  delivered write `ErrTransient`, and a 304 was `ErrTransient` too; both are now
+  `ErrOutcomeUnknown`.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
   creates (a different ID; the old one is hidden from the pipeline's job list).
   `PlayJob` returns the same job for a manual or scheduled job, but a finished

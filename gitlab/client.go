@@ -28,11 +28,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	gl "gitlab.com/gitlab-org/api/client-go"
@@ -96,6 +94,16 @@ type config struct {
 // its CheckRedirect is nil the copy gets the same-host-only guard described on
 // New, and a CheckRedirect you set yourself is left alone (and is then yours
 // to keep safe, since Go forwards a Private-Token header across hosts).
+//
+// A custom transport also affects how a failed write (CreatePipeline,
+// RetryJob, PlayJob) is classed. Without an HTTP status, a write is
+// ErrTransient only when the error positively shows nothing was sent: a
+// *net.OpError with Op "dial", a refused certificate, an unsupported scheme.
+// Any other error the transport returns, including one it raises after
+// sending, is ErrOutcomeUnknown. A transport that hides a dial failure behind
+// its own error type therefore makes an unsent write ErrOutcomeUnknown (safe,
+// but it costs a reconcile); one that reports a delivered request as a dial
+// failure would make it look retryable, so do not do that.
 func WithHTTPClient(h *http.Client) Option { return func(c *config) { c.httpClient = h } }
 
 // WithPerPage sets the page size requested from list endpoints (default 100,
@@ -276,32 +284,25 @@ func (c *Client) statusError(op string, status int, msg string) error {
 	return e
 }
 
-// sentTracker attaches an httptrace hook to ctx that records whether the
-// request got a connection, the earliest point at which any of it can have
-// reached the server. A write uses it to tell "never sent" from "may have
-// landed" when a failure carries no HTTP status.
-func sentTracker(ctx context.Context) (context.Context, func() bool) {
-	var sent atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { sent.Store(true) },
-	})
-	return ctx, sent.Load
-}
-
-// wrapWrite is wrap for a non-idempotent write. It decides by whether the
-// request may have reached the server, not by how wrap classes the failure:
+// wrapWrite is wrap for a non-idempotent write. It reports ErrTransient only
+// when the failure positively shows the request did not take effect, and
+// ErrOutcomeUnknown for anything else that may have reached the server. It
+// does not rely on httptrace hooks, which a custom transport (WithHTTPClient)
+// need not fire.
 //
-//   - a 2xx whose body could not be read or decoded: ErrOutcomeUnknown (it
-//     probably succeeded, but the result is lost);
+//   - a 2xx or 304 whose body could not be read or decoded: ErrOutcomeUnknown
+//     (it probably succeeded, but the result is lost; 304 is no answer to a
+//     POST at all);
 //   - a 429: wrap's ErrTransient (refused before processing);
 //   - a 5xx or 408: ErrOutcomeUnknown;
 //   - any other status: wrap's answer (GitLab decided; nothing ambiguous);
-//   - no status and the request never got a connection (cancelled before
-//     sending, a failed dial, a refused certificate): wrap's answer;
-//   - no status after a connection (timeout, cancellation, a dropped
-//     connection): ErrOutcomeUnknown, still matching context.Canceled or
-//     context.DeadlineExceeded when that was the cause.
-func (c *Client) wrapWrite(op string, err error, resp *gl.Response, sent bool) error {
+//   - no status, failed before sending (not a transport error at all, a
+//     failed dial, a refused certificate, an unsupported scheme): wrap's
+//     answer;
+//   - no status otherwise (timeout, cancellation, a dropped connection, any
+//     error a custom transport returns): ErrOutcomeUnknown, still matching
+//     context.Canceled or context.DeadlineExceeded when that was the cause.
+func (c *Client) wrapWrite(op string, err error, resp *gl.Response) error {
 	w := c.wrap(op, err)
 	status := 0
 	if resp != nil {
@@ -312,7 +313,7 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response, sent bool) e
 		status = e.Status
 	}
 	switch {
-	case status >= 200 && status < 300:
+	case (status >= 200 && status < 300) || status == http.StatusNotModified:
 		return &Error{Op: op, Status: status, Msg: "response could not be read", kind: ErrOutcomeUnknown}
 	case status == http.StatusTooManyRequests:
 		return w
@@ -322,7 +323,7 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response, sent bool) e
 			msg = e.Msg
 		}
 		return &Error{Op: op, Status: status, Msg: msg, kind: ErrOutcomeUnknown}
-	case status != 0, !sent:
+	case status != 0, failedBeforeSending(err):
 		return w
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
@@ -330,11 +331,32 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response, sent bool) e
 			return fmt.Errorf("gitlab %s: %w (%w)", op, ErrOutcomeUnknown, cause)
 		}
 	}
-	msg := "request failed after sending"
+	msg := "request failed after it may have been sent"
 	if e != nil && e.Msg != "" {
 		msg = e.Msg
 	}
 	return &Error{Op: op, Msg: msg, kind: ErrOutcomeUnknown}
+}
+
+// failedBeforeSending reports whether err positively shows that no part of
+// the request reached the server: an error from before the HTTP client ran
+// (every http.Client error is a *url.Error; a context already done when the
+// call starts is refused by client-go before that), a failed dial, a
+// certificate the client refused during the handshake, or an unsupported URL
+// scheme.
+func failedBeforeSending(err error) bool {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return true
+	}
+	var oe *net.OpError
+	var certInvalid x509.CertificateInvalidError
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var tlsVerify *tls.CertificateVerificationError
+	return (errors.As(err, &oe) && oe.Op == "dial") ||
+		errors.As(err, &certInvalid) || errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &tlsVerify) ||
+		strings.Contains(ue.Err.Error(), "unsupported protocol scheme")
 }
 
 // paginate drains an offset-paginated endpoint by following X-Next-Page. A

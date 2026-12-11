@@ -48,10 +48,9 @@ func (c *Client) RetryJob(ctx context.Context, project string, jobID int64) (Job
 	if err := requireArgs("retry job", project); err != nil {
 		return Job{}, err
 	}
-	ctx, sent := sentTracker(ctx)
 	j, resp, err := c.api.Jobs.RetryJob(project, jobID, gl.WithContext(ctx))
 	if err != nil {
-		return Job{}, c.wrapRefusal("retry job", err, resp, sent(), ErrNotRetryable, func(status int, msg string) bool {
+		return Job{}, c.wrapRefusal("retry job", err, resp, ErrNotRetryable, func(status int, msg string) bool {
 			return status == http.StatusForbidden && strings.Contains(msg, "not retryable")
 		})
 	}
@@ -77,10 +76,9 @@ func (c *Client) PlayJob(ctx context.Context, project string, jobID int64) (Job,
 	if err := requireArgs("play job", project); err != nil {
 		return Job{}, err
 	}
-	ctx, sent := sentTracker(ctx)
 	j, resp, err := c.api.Jobs.PlayJob(project, jobID, nil, gl.WithContext(ctx))
 	if err != nil {
-		return Job{}, c.wrapRefusal("play job", err, resp, sent(), ErrNotPlayable, func(status int, msg string) bool {
+		return Job{}, c.wrapRefusal("play job", err, resp, ErrNotPlayable, func(status int, msg string) bool {
 			return status == http.StatusBadRequest && strings.Contains(msg, "unplayable")
 		})
 	}
@@ -91,10 +89,10 @@ func (c *Client) PlayJob(ctx context.Context, project string, jobID int64) (Job,
 // lower-cased server message) is true is reported as kind, and anything else goes to wrapWrite. It exists because
 // GitLab signals "this job's state refuses the operation" with statuses (403,
 // 400) that otherwise mean something else.
-func (c *Client) wrapRefusal(op string, err error, resp *gl.Response, sent bool, kind error, refused func(status int, msg string) bool) error {
+func (c *Client) wrapRefusal(op string, err error, resp *gl.Response, kind error, refused func(status int, msg string) bool) error {
 	var er *gl.ErrorResponse
 	if errors.As(err, &er) && er.Response != nil && refused(er.Response.StatusCode, strings.ToLower(er.Message)) {
 		return &Error{Op: op, Status: er.Response.StatusCode, Msg: scrub(er.Message, c.token), kind: kind}
 	}
-	return c.wrapWrite(op, err, resp, sent)
+	return c.wrapWrite(op, err, resp)
 }
