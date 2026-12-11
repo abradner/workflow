@@ -177,8 +177,8 @@ func TestRetryAndPlay_ErrorMapping(t *testing.T) {
 	}
 }
 
-// GitLab also answers a state refusal with 422; that is the refusal kind too,
-// while an unrelated 400 or 403 body is not.
+// Only GitLab's own refusals (403 "Job is not retryable", 400 "Unplayable
+// Job") are the refusal kinds; a 422, a plain 403 or an unrelated 400 is not.
 func TestRetryAndPlay_RefusalStatuses(t *testing.T) {
 	serve := func(status int, msg string) *gitlab.Client {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -193,9 +193,9 @@ func TestRetryAndPlay_RefusalStatuses(t *testing.T) {
 	}
 
 	_, err := serve(422, "422 Unprocessable Entity").RetryJob(ctx, demo, 1)
-	assert.ErrorIs(t, err, gitlab.ErrNotRetryable)
+	assert.NotErrorIs(t, err, gitlab.ErrNotRetryable)
 	_, err = serve(422, "422 Unprocessable Entity").PlayJob(ctx, demo, 1)
-	assert.ErrorIs(t, err, gitlab.ErrNotPlayable)
+	assert.NotErrorIs(t, err, gitlab.ErrNotPlayable)
 
 	_, err = serve(403, "403 Forbidden").RetryJob(ctx, demo, 1)
 	assert.ErrorIs(t, err, gitlab.ErrUnauthorized)

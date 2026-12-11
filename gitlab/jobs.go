@@ -13,14 +13,14 @@ var (
 	// ErrNotRetryable is returned by RetryJob when GitLab refuses because the
 	// job is in a state that cannot be retried (still running, already
 	// retried, archived, ...). GitLab answers that with 403 "Job is not
-	// retryable" (or 422), the same status it uses for a missing permission,
-	// so the server message decides: a 403 without that message stays
+	// retryable", the same status it uses for a missing permission, so the
+	// server message decides: a 403 without that message stays
 	// ErrUnauthorized. Retrying the call will not help; look at the job.
 	ErrNotRetryable = errors.New("job is not retryable")
 	// ErrNotPlayable is returned by PlayJob when GitLab refuses because the
-	// job is not a playable manual job: GitLab answers 400 "Unplayable Job"
-	// (or 422). A 403 is still ErrUnauthorized (for example a protected
-	// environment the token may not deploy to).
+	// job is not playable: GitLab answers 400 "Unplayable Job". Other 400s
+	// stay ordinary errors, and a 403 is still ErrUnauthorized (for example a
+	// protected environment the token may not deploy to).
 	ErrNotPlayable = errors.New("job is not playable")
 )
 
@@ -51,8 +51,7 @@ func (c *Client) RetryJob(ctx context.Context, project string, jobID int64) (Job
 	j, _, err := c.api.Jobs.RetryJob(project, jobID, gl.WithContext(ctx))
 	if err != nil {
 		return Job{}, c.wrapRefusal("retry job", err, ErrNotRetryable, func(status int, msg string) bool {
-			return status == http.StatusUnprocessableEntity ||
-				(status == http.StatusForbidden && strings.Contains(msg, "not retryable"))
+			return status == http.StatusForbidden && strings.Contains(msg, "not retryable")
 		})
 	}
 	return toJob(j), nil
@@ -80,8 +79,7 @@ func (c *Client) PlayJob(ctx context.Context, project string, jobID int64) (Job,
 	j, _, err := c.api.Jobs.PlayJob(project, jobID, nil, gl.WithContext(ctx))
 	if err != nil {
 		return Job{}, c.wrapRefusal("play job", err, ErrNotPlayable, func(status int, msg string) bool {
-			return status == http.StatusUnprocessableEntity ||
-				(status == http.StatusBadRequest && strings.Contains(msg, "unplayable"))
+			return status == http.StatusBadRequest && strings.Contains(msg, "unplayable")
 		})
 	}
 	return toJob(j), nil

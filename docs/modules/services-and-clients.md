@@ -198,8 +198,8 @@ Invariants worth knowing before you change it:
   manual job is replayed as a retry, so it too can return a new ID: always
   track the returned job.
   A job whose state refuses the operation is `ErrNotRetryable` (GitLab 403
-  "Job is not retryable", or 422) or `ErrNotPlayable` (400 "Unplayable Job", or
-  422), not `ErrUnauthorized`. GitLab uses 403 for both a refused retry and a
+  "Job is not retryable") or `ErrNotPlayable` (400 "Unplayable Job"), not
+  `ErrUnauthorized`. GitLab uses 403 for both a refused retry and a
   missing permission, so the server message decides; a plain 403 stays
   `ErrUnauthorized`.
 - **History-safety of `MatchInJobTrace`.** Job logs contain secrets and
