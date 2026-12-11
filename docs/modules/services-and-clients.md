@@ -214,8 +214,10 @@ Invariants worth knowing before you change it:
   to a write is `ErrOutcomeUnknown`. In v0.7.0 a followed redirect whose next
   hop failed to dial made a received write look unsent. **Since v0.7.2:** a
   304 to a write is classed by the general 3xx rule (still
-  `ErrOutcomeUnknown`; its message now reads as an unfollowed 3xx rather than
-  an unreadable response), and a connection reset after the request was read
+  `ErrOutcomeUnknown`), and the message of every 3xx error on a write changes
+  from "redirect not followed for a write" to "3xx not followed for a write"
+  (match on `errors.Is(err, ErrOutcomeUnknown)` and the `Status` field, never
+  on the text). Also a connection reset after the request was read
   is pinned by a test as `ErrOutcomeUnknown`: only a failed *dial* counts as
   unsent.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
