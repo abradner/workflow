@@ -171,16 +171,18 @@ A plain Go GitLab adapter over `gitlab.com/gitlab-org/api/client-go`, exported
 for reuse; a consumer wraps its methods in activities. It imports no Temporal.
 Operations: commits (single, newest-on-paths, range with path filter),
 pipelines for a commit and `BestPipeline` selection, downstream pipeline via
-bridges, jobs, `CreatePipeline`, and `MatchInJobTrace`. Merge-request lookups:
+bridges, jobs, `CreatePipeline`, `RetryJob`, `PlayJob`, and `MatchInJobTrace`. Merge-request lookups:
 `MergeRequestsForCommit` (all MRs containing a commit, all pages),
 `MergeRequestsBySourceBranch` (by branch and state) and `MergeRequestByIID`,
 all returning `MergeRequest`; `IsAncestor`, `MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
-time, optionally scoped to paths).
+time, optionally scoped to paths); `BranchHead` (the commit at a branch's
+head, one request; since v0.7.0).
 
 Invariants worth knowing before you change it:
 
 - **Typed errors, scrubbed.** Failures wrap `ErrNotFound` (404),
-  `ErrUnauthorized` (401/403) or `ErrTransient` (5xx, 429, timeout, connection).
+  `ErrUnauthorized` (401/403) or `ErrTransient` (5xx, 429, timeout, connection;
+  for writes see `ErrOutcomeUnknown` below).
   The original client-go error is deliberately *not* wrapped: its
   `ErrorResponse` holds the whole `*http.Response` (and the `Private-Token`
   header), and `url.Error` holds the full URL. Error text carries only the
@@ -189,7 +191,31 @@ Invariants worth knowing before you change it:
 - **No retries inside.** The client is built with `WithoutRetries`; retry
   policy belongs to the activity options. `CreatePipeline` is not idempotent,
   so its activity must use non-retrying options and reconcile through
-  `PipelinesForCommit`.
+  `PipelinesForCommit`. `RetryJob` and `PlayJob` (since v0.7.0) are the same:
+  non-idempotent writes, never retried by the client, reconciled through `Jobs`.
+- **A write that may have landed is `ErrOutcomeUnknown`, never `ErrTransient`.**
+  For `CreatePipeline`, `RetryJob` and `PlayJob`, the call is classed by
+  whether the request may have reached GitLab (an `httptrace` hook records
+  whether it got a connection): a 5xx, a timeout, a dropped connection, the
+  caller's context cancelled or expired after connecting (still matching
+  `context.Canceled` / `DeadlineExceeded`), or a 2xx whose body cannot be
+  decoded all wrap `ErrOutcomeUnknown` ("check before sending again"), which
+  deliberately does not match `ErrTransient`. A write that cannot have taken
+  effect (a 429, a failed dial, a context cancelled before connecting) keeps
+  its ordinary classification. **Behaviour change in
+  v0.7.0:** `CreatePipeline` used to return `ErrTransient` for these; a caller
+  that retried on `errors.Is(err, ErrTransient)` no longer retries them and
+  should reconcile instead.
+- **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
+  creates (a different ID; the old one is hidden from the pipeline's job list).
+  `PlayJob` returns the same job for a manual or scheduled job, but a finished
+  manual job is replayed as a retry, so it too can return a new ID: always
+  track the returned job.
+  A job whose state refuses the operation is `ErrNotRetryable` (GitLab 403
+  "Job is not retryable") or `ErrNotPlayable` (400 "Unplayable Job"), not
+  `ErrUnauthorized`. GitLab uses 403 for both a refused retry and a
+  missing permission, so the server message decides; a plain 403 stays
+  `ErrUnauthorized`.
 - **History-safety of `MatchInJobTrace`.** Job logs contain secrets and
   anything an activity returns or fails with lands in event history, so the
   raw log never leaves the function: only the first capture group (or whole
@@ -254,7 +280,13 @@ Invariants worth knowing before you change it:
 (commits with parents/paths/messages, `from..to` ranges, `until`, merge requests
 by commit, branch and IID via `AddMergeRequest`, merge base (400 for an
 unknown ref, 404 for unrelated histories, as GitLab does), pipelines, bridges,
-jobs, traces, `POST /pipeline`) with `X-Next-Page` pagination and a deliberately
+jobs, traces, `POST /pipeline`, and since v0.7.0 job retry and play: `failed`,
+`canceled` and `success` jobs retry into a new pending job, `manual` and
+`scheduled` jobs play to pending, a finished job with `JobSpec.Action` set
+replays into a new pending job, anything else gets GitLab's refusal (the new
+job is always pending, a simplification), and successes are recorded in
+`JobActions`; branch heads, with `SetTag` registering a tag in a namespace
+separate from branches, so a branch and a tag may share a name) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Like git, it resolves a unique SHA prefix of four or more
 characters in any case (since v0.5.0), so a consumer test that relied on a
