@@ -9,22 +9,43 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// writeScalar renders s as YAML scalar text. s is written plain when YAML
-// reads that text back as exactly the string s; otherwise it is double-quoted.
-// orig is the style of the scalar being replaced (0 for plain or for a new
-// scalar): a quoted original whose replacement would also be valid plain keeps
-// its quote style, so a quoted image stays quoted.
+// writeScalar renders s as YAML scalar text, keeping the quote style of the
+// scalar being replaced where it can. orig is that scalar's style (0 for plain
+// or for a new scalar):
+//
+//   - single-quoted stays single-quoted whenever single quotes can carry s
+//     (anything without a line break or control character; a quote is doubled),
+//     so a quoted timestamp or version stays as the author wrote it;
+//   - double-quoted stays double-quoted;
+//   - plain stays plain when YAML reads that text back as exactly the string
+//     s, and is otherwise double-quoted.
+//
+// Whatever cannot be written in the original's style is double-quoted, which
+// can carry any string.
 func writeScalar(s string, orig yaml.Style) string {
-	if !canPlain(s) {
-		return doubleQuote(s)
-	}
 	switch {
 	case orig&yaml.DoubleQuotedStyle != 0:
 		return doubleQuote(s)
-	case orig&yaml.SingleQuotedStyle != 0:
+	case orig&yaml.SingleQuotedStyle != 0 && canSingle(s):
 		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	case orig&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 && canPlain(s):
+		return s
 	}
-	return s
+	return doubleQuote(s)
+}
+
+// canSingle reports whether s can be written as a one-line single-quoted
+// scalar and read back as exactly s. Single quotes have no escape but a doubled
+// quote, so a line break would be folded and a control character (tab
+// included, for safety) or one of the characters doubleQuote escapes cannot be
+// written at all.
+func canSingle(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029 || r == 0xfeff {
+			return false
+		}
+	}
+	return true
 }
 
 // writeKey renders a mapping key: as writeScalar, but plain only if it also

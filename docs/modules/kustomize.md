@@ -36,8 +36,13 @@ appends a `commonAnnotations:` block (two-space indent) at the end.
 - **Scalar rule.** A value is written plain only if YAML reads that text back
   as exactly the same string (`1.0`, `true`, `null`, `a: b`, and anything non-string under YAML 1.1, which Kustomize follows: `yes`/`no`/`on`/`off`/`y`/`n`, `1:30`, `017`, `0b101`, `#x`, leading or
   trailing space, and the empty string all fail that test); otherwise it is
-  double-quoted. Replacing an already-quoted scalar keeps its quote style while
-  the new value is still plain-valid, so a quoted image stays quoted.
+  double-quoted. Replacing an already-quoted scalar keeps its quote style: a
+  double-quoted original stays double-quoted, and a single-quoted one stays
+  single-quoted whenever single quotes can carry the value (anything without a
+  line break or control character; `'` is doubled), so `'2026-12-08T01:44:03Z'`
+  or `'1.0'` is rewritten in kind. **Since v0.7.2:** a single-quoted original
+  used to keep its quotes only while the new value was also plain-valid, so a
+  quoted timestamp, number or YAML 1.1 boolean came back double-quoted.
 - **Positions are runes, edits are bytes.** yaml.v3 columns count characters;
   the splice converts them to byte offsets, so non-ASCII text earlier on the
   line is safe.
