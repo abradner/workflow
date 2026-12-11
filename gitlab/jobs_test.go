@@ -163,12 +163,15 @@ func TestRetryAndPlay_ErrorMapping(t *testing.T) {
 					assert.NotErrorIs(t, err, gitlab.ErrNotPlayable)
 				})
 			}
-			for _, status := range []int{500, 502, 429} {
-				t.Run(fmt.Sprintf("%d is ErrTransient and is sent once", status), func(t *testing.T) {
+			for status, want := range map[int]error{500: gitlab.ErrOutcomeUnknown, 502: gitlab.ErrOutcomeUnknown, 429: gitlab.ErrTransient} {
+				t.Run(fmt.Sprintf("%d is %v and is sent once", status, want), func(t *testing.T) {
 					srv, c := jobsFixture(t)
 					srv.Fail("/jobs/", status)
 					err := op(c, 101)
-					assert.ErrorIs(t, err, gitlab.ErrTransient)
+					assert.ErrorIs(t, err, want)
+					if want == gitlab.ErrOutcomeUnknown {
+						assert.NotErrorIs(t, err, gitlab.ErrTransient, "a write that may have taken effect must not look retryable")
+					}
 					assert.NotContains(t, err.Error(), testToken)
 					assert.Equal(t, 1, requestsMatching(srv, "POST "), "a non-idempotent write must never be retried by the client")
 				})

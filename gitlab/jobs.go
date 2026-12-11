@@ -94,5 +94,5 @@ func (c *Client) wrapRefusal(op string, err error, kind error, refused func(stat
 	if errors.As(err, &er) && er.Response != nil && refused(er.Response.StatusCode, strings.ToLower(er.Message)) {
 		return &Error{Op: op, Status: er.Response.StatusCode, Msg: scrub(er.Message, c.token), kind: kind}
 	}
-	return c.wrap(op, err)
+	return c.wrapWrite(op, err)
 }

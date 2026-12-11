@@ -8,9 +8,9 @@
 // methods in its own activities. Three properties exist so that wrapping is
 // safe:
 //
-//   - Errors are typed (ErrNotFound, ErrUnauthorized, ErrTransient), so an
-//     activity can decide what is retryable with errors.Is, and never has to
-//     parse text.
+//   - Errors are typed (ErrNotFound, ErrUnauthorized, ErrTransient, and for
+//     writes ErrOutcomeUnknown), so an activity can decide what is retryable
+//     with errors.Is, and never has to parse text.
 //   - Errors never carry the token, request headers, or a log body. Temporal
 //     records failures in durable, readable event history, so anything in an
 //     error is stored in plaintext.
@@ -47,8 +47,17 @@ var (
 	// scope. Retrying will not help.
 	ErrUnauthorized = errors.New("unauthorized")
 	// ErrTransient is a 5xx, a 429, a timeout or a connection error: the same
-	// request may succeed later.
+	// request may succeed later. A write (CreatePipeline, RetryJob, PlayJob)
+	// reports it only when the request cannot have taken effect: a 429, or a
+	// connection that was never made.
 	ErrTransient = errors.New("transient failure")
+	// ErrOutcomeUnknown is a write (CreatePipeline, RetryJob, PlayJob) that
+	// timed out, lost its connection after connecting, or got a 5xx: the
+	// request may have taken effect. It deliberately does not match
+	// ErrTransient, so a retry policy keyed on ErrTransient does not send it
+	// again; check (for example with PipelinesForCommit or Jobs) before
+	// sending again.
+	ErrOutcomeUnknown = errors.New("outcome unknown: the request may have taken effect; check before sending again")
 )
 
 const (
@@ -263,6 +272,23 @@ func (c *Client) statusError(op string, status int, msg string) error {
 		e.kind = ErrTransient
 	}
 	return e
+}
+
+// wrapWrite is wrap for a non-idempotent write. A failure wrap would class as
+// ErrTransient becomes ErrOutcomeUnknown, unless the request cannot have taken
+// effect: a 429 (refused before processing) or a failed dial (never sent).
+func (c *Client) wrapWrite(op string, err error) error {
+	w := c.wrap(op, err)
+	var e *Error
+	if !errors.As(w, &e) || e.kind != ErrTransient {
+		return w
+	}
+	var oe *net.OpError
+	if e.Status == http.StatusTooManyRequests || (errors.As(err, &oe) && oe.Op == "dial") {
+		return w
+	}
+	e.kind = ErrOutcomeUnknown
+	return w
 }
 
 // paginate drains an offset-paginated endpoint by following X-Next-Page. A

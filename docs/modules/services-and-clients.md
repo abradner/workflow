@@ -181,7 +181,8 @@ head, one request; since v0.7.0).
 Invariants worth knowing before you change it:
 
 - **Typed errors, scrubbed.** Failures wrap `ErrNotFound` (404),
-  `ErrUnauthorized` (401/403) or `ErrTransient` (5xx, 429, timeout, connection).
+  `ErrUnauthorized` (401/403) or `ErrTransient` (5xx, 429, timeout, connection;
+  for writes see `ErrOutcomeUnknown` below).
   The original client-go error is deliberately *not* wrapped: its
   `ErrorResponse` holds the whole `*http.Response` (and the `Private-Token`
   header), and `url.Error` holds the full URL. Error text carries only the
@@ -192,6 +193,15 @@ Invariants worth knowing before you change it:
   so its activity must use non-retrying options and reconcile through
   `PipelinesForCommit`. `RetryJob` and `PlayJob` (since v0.7.0) are the same:
   non-idempotent writes, never retried by the client, reconciled through `Jobs`.
+- **A write that may have landed is `ErrOutcomeUnknown`, never `ErrTransient`.**
+  For `CreatePipeline`, `RetryJob` and `PlayJob`, a 5xx, a timeout or a
+  connection lost after connecting means GitLab may have acted, so it wraps
+  `ErrOutcomeUnknown` ("check before sending again"), which deliberately does
+  not match `ErrTransient`. Only a write that cannot have taken effect (a 429,
+  or a connection never made) stays `ErrTransient`. **Behaviour change in
+  v0.7.0:** `CreatePipeline` used to return `ErrTransient` for these; a caller
+  that retried on `errors.Is(err, ErrTransient)` no longer retries them and
+  should reconcile instead.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
   creates (a different ID; the old one is hidden from the pipeline's job list).
   `PlayJob` returns the same job for a manual or scheduled job, but a finished

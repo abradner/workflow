@@ -145,8 +145,10 @@ func (c *Client) Jobs(ctx context.Context, project string, pipelineID int64) ([]
 //
 // It is NOT idempotent: every successful call creates another pipeline, and a
 // call whose response is lost (timeout, dropped connection) may already have
-// created one. Callers wrapping it in an activity must use non-retrying
-// activity options and reconcile with PipelinesForCommit instead of retrying.
+// created one. Such a failure, and a 5xx, is ErrOutcomeUnknown, not
+// ErrTransient (since v0.7.0). Callers wrapping it in an activity must use
+// non-retrying activity options and reconcile with PipelinesForCommit instead
+// of retrying.
 func (c *Client) CreatePipeline(ctx context.Context, project, ref string, vars map[string]string) (Pipeline, error) {
 	if err := requireArgs("create pipeline", project, ref); err != nil {
 		return Pipeline{}, err
@@ -166,7 +168,7 @@ func (c *Client) CreatePipeline(ctx context.Context, project, ref string, vars m
 	}
 	p, _, err := c.api.Pipelines.CreatePipeline(project, opt, gl.WithContext(ctx))
 	if err != nil {
-		return Pipeline{}, c.wrap("create pipeline", err)
+		return Pipeline{}, c.wrapWrite("create pipeline", err)
 	}
 	return Pipeline{ID: p.ID, ProjectID: p.ProjectID, SHA: p.SHA, Ref: p.Ref, Status: p.Status, Source: string(p.Source), WebURL: p.WebURL, CreatedAt: timeOf(p.CreatedAt)}, nil
 }
