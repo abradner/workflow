@@ -48,7 +48,7 @@ func (c *Client) RetryJob(ctx context.Context, project string, jobID int64) (Job
 	if err := requireArgs("retry job", project); err != nil {
 		return Job{}, err
 	}
-	j, resp, err := c.api.Jobs.RetryJob(project, jobID, gl.WithContext(ctx))
+	j, resp, err := c.api.Jobs.RetryJob(project, jobID, gl.WithContext(asWrite(ctx)))
 	if err != nil {
 		return Job{}, c.wrapRefusal("retry job", err, resp, ErrNotRetryable, func(status int, msg string) bool {
 			return status == http.StatusForbidden && strings.Contains(msg, "not retryable")
@@ -76,7 +76,7 @@ func (c *Client) PlayJob(ctx context.Context, project string, jobID int64) (Job,
 	if err := requireArgs("play job", project); err != nil {
 		return Job{}, err
 	}
-	j, resp, err := c.api.Jobs.PlayJob(project, jobID, nil, gl.WithContext(ctx))
+	j, resp, err := c.api.Jobs.PlayJob(project, jobID, nil, gl.WithContext(asWrite(ctx)))
 	if err != nil {
 		return Job{}, c.wrapRefusal("play job", err, resp, ErrNotPlayable, func(status int, msg string) bool {
 			return status == http.StatusBadRequest && strings.Contains(msg, "unplayable")

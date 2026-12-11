@@ -209,7 +209,10 @@ Invariants worth knowing before you change it:
   should reconcile instead. **v0.7.1:** the v0.7.0 classification relied on an
   `httptrace` connection hook, so a custom transport that never fired it made a
   delivered write `ErrTransient`, and a 304 was `ErrTransient` too; both are now
-  `ErrOutcomeUnknown`.
+  `ErrOutcomeUnknown`. Writes also no longer follow redirects (with the default
+  client or a caller's own `CheckRedirect`, which still governs reads): a 3xx
+  to a write is `ErrOutcomeUnknown`. In v0.7.0 a followed redirect whose next
+  hop failed to dial made a received write look unsent.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
   creates (a different ID; the old one is hidden from the pipeline's job list).
   `PlayJob` returns the same job for a manual or scheduled job, but a finished

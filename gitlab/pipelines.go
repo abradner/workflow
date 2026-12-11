@@ -166,7 +166,7 @@ func (c *Client) CreatePipeline(ctx context.Context, project, ref string, vars m
 		}
 		opt.Variables = &vs
 	}
-	p, resp, err := c.api.Pipelines.CreatePipeline(project, opt, gl.WithContext(ctx))
+	p, resp, err := c.api.Pipelines.CreatePipeline(project, opt, gl.WithContext(asWrite(ctx)))
 	if err != nil {
 		return Pipeline{}, c.wrapWrite("create pipeline", err, resp)
 	}

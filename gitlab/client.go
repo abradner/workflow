@@ -92,8 +92,10 @@ type config struct {
 // WithHTTPClient replaces the default http.Client (30s timeout). Use it to set
 // a timeout, a proxy, or a custom transport. The client is shallow-copied; if
 // its CheckRedirect is nil the copy gets the same-host-only guard described on
-// New, and a CheckRedirect you set yourself is left alone (and is then yours
-// to keep safe, since Go forwards a Private-Token header across hosts).
+// New, and a CheckRedirect you set yourself decides for reads (and is then
+// yours to keep safe, since Go forwards a Private-Token header across hosts).
+// Either way, writes never follow a redirect: the copy's CheckRedirect refuses
+// it for them before consulting yours.
 //
 // A custom transport also affects how a failed write (CreatePipeline,
 // RetryJob, PlayJob) is classed. Without an HTTP status, a write is
@@ -152,8 +154,15 @@ func New(baseURL, token string, opts ...Option) (*Client, error) {
 		cp := *cfg.httpClient // never mutate the caller's client
 		cfg.httpClient = &cp
 	}
-	if cfg.httpClient.CheckRedirect == nil {
-		cfg.httpClient.CheckRedirect = sameHostRedirects
+	follow := cfg.httpClient.CheckRedirect
+	if follow == nil {
+		follow = sameHostRedirects
+	}
+	cfg.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if isWrite(req.Context()) {
+			return http.ErrUseLastResponse // see asWrite
+		}
+		return follow(req, via)
 	}
 	api, err := gl.NewClient(token,
 		gl.WithBaseURL(baseURL),
@@ -166,6 +175,21 @@ func New(baseURL, token string, opts ...Option) (*Client, error) {
 	}
 	return &Client{api: api, http: cfg.httpClient, token: token, perPage: cfg.perPage, maxCommits: cfg.maxCommits}, nil
 }
+
+type writeKey struct{}
+
+// asWrite marks ctx as carrying a non-idempotent write (CreatePipeline,
+// RetryJob, PlayJob). The client never follows a redirect for one: the 3xx
+// comes back as the answer and wrapWrite reports it as ErrOutcomeUnknown.
+// Following would be worse either way: 301/302/303 turn the POST into a GET
+// whose answer could decode as a success that never happened, 307/308 send
+// the write again to a second URL, and a failure on a later hop (say, a dial
+// error) would hide that the first hop was received. Refusing at the source
+// needs no per-request bookkeeping and holds for a caller's own
+// CheckRedirect, which still governs reads.
+func asWrite(ctx context.Context) context.Context { return context.WithValue(ctx, writeKey{}, true) }
+
+func isWrite(ctx context.Context) bool { v, _ := ctx.Value(writeKey{}).(bool); return v }
 
 // sameHostRedirects is the default CheckRedirect: follow same-host redirects
 // (up to 10), refuse any that change host, or that downgrade https to http
@@ -295,6 +319,8 @@ func (c *Client) statusError(op string, status int, msg string) error {
 //     POST at all);
 //   - a 429: wrap's ErrTransient (refused before processing);
 //   - a 5xx or 408: ErrOutcomeUnknown;
+//   - any other 3xx: ErrOutcomeUnknown (writes never follow redirects; see
+//     asWrite);
 //   - any other status: wrap's answer (GitLab decided; nothing ambiguous);
 //   - no status, failed before sending (not a transport error at all, a
 //     failed dial, a refused certificate, an unsupported scheme): wrap's
@@ -323,6 +349,8 @@ func (c *Client) wrapWrite(op string, err error, resp *gl.Response) error {
 			msg = e.Msg
 		}
 		return &Error{Op: op, Status: status, Msg: msg, kind: ErrOutcomeUnknown}
+	case status >= 300 && status < 400:
+		return &Error{Op: op, Status: status, Msg: "redirect not followed for a write", kind: ErrOutcomeUnknown}
 	case status != 0, failedBeforeSending(err):
 		return w
 	}
