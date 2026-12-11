@@ -8,7 +8,8 @@
 // bugs: offset pagination with X-Next-Page (and a deliberately small default
 // page size so unpaginated clients fail), revision ranges ("a..b") and path
 // filtering and an inclusive "until" bound on the commit list, merge requests
-// by commit, job retry (a new job ID) and play (manual to pending) with
+// by commit, job retry (a new job ID) and play (manual or scheduled to
+// pending, or a replay of a finished manual job as a new job) with
 // GitLab's refusal statuses, branch heads (tags registered with SetTag kept
 // apart), 404 JSON bodies, and token checking.
 //
@@ -66,8 +67,9 @@ type CreatedPipeline struct {
 }
 
 // JobAction records a successful retry or play made through the fake's POST
-// endpoints. Action is "retry" or "play". For a retry NewJobID is the job the
-// fake created; for a play it equals JobID (the job itself moved to pending).
+// endpoints. Action is "retry" or "play". NewJobID is the job the call left
+// pending: a new job for a retry or a replay, JobID itself for a play of a
+// manual or scheduled job.
 type JobAction struct {
 	Project  string
 	Action   string
@@ -207,6 +209,11 @@ type JobSpec struct {
 	Name   string
 	Stage  string
 	Status string
+	// Action marks a manual or delayed job (when: manual / delayed) that has
+	// already run: GitLab lets it be played again, as a replay that makes a
+	// new job. A job whose Status is "manual" or "scheduled" is an action
+	// whether or not this is set.
+	Action bool
 }
 
 type bridge struct {
@@ -309,9 +316,12 @@ func (p *Project) AddBridge(pipelineID int64, name string, downstream *PipelineS
 // "failed", "canceled" and "success" jobs can be retried (POST
 // /jobs/:id/retry makes a new pending job with the same name and stage on the
 // same pipeline, hides the old one from the pipeline's job list as GitLab
-// does, and answers anything else 403 "Job is not retryable"); a "manual" job
-// can be played (POST /jobs/:id/play moves it to pending; anything else is
-// 400 "Unplayable Job").
+// does, and answers anything else 403 "Job is not retryable"); a "manual" or
+// "scheduled" job can be played (POST /jobs/:id/play moves it to pending,
+// same ID), and so can a finished, not yet retried job with Action set (a
+// replay: a new pending job, as a retry makes); anything else is 400
+// "Unplayable Job". The new job of a retry or replay is always pending, a
+// simplification: GitLab may create it in another status.
 func (p *Project) AddJob(pipelineID int64, j JobSpec) *Project {
 	p.srv.mu.Lock()
 	defer p.srv.mu.Unlock()
@@ -698,23 +708,22 @@ func (p *Project) findJob(id int64) (pipelineID int64, idx int, ok bool) {
 	return 0, 0, false
 }
 
-func (p *Project) retryJob(w http.ResponseWriter, id int64) {
-	pid, i, ok := p.findJob(id)
-	if !ok {
-		notFound(w)
-		return
-	}
-	old := p.jobs[pid][i]
-	switch old.Status {
+// retryable mirrors GitLab's Ci::Build#retryable? closely enough: a finished
+// job that has not already been retried.
+func (p *Project) retryable(j JobSpec) bool {
+	switch j.Status {
 	case "failed", "canceled", "success":
-	default:
-		writeJSON(w, http.StatusForbidden, map[string]string{"message": "403 Forbidden - Job is not retryable"})
-		return
+		return !p.retried[j.ID]
 	}
-	if p.retried[id] {
-		writeJSON(w, http.StatusForbidden, map[string]string{"message": "403 Forbidden - Job is not retryable"})
-		return
-	}
+	return false
+}
+
+// replace creates the new job a retry (or a replay) makes: a fresh,
+// instance-wide ID, same name, stage and pipeline, status pending; the old job
+// is marked retried. Real GitLab may create it in another status (a retried
+// manual job comes back as manual, for instance); the fake always uses pending.
+func (p *Project) replace(pid int64, i int) JobSpec {
+	old := p.jobs[pid][i]
 	// Job IDs are instance-wide in GitLab: never reuse one registered anywhere.
 	for _, proj := range p.srv.projects {
 		for _, js := range proj.jobs {
@@ -724,26 +733,49 @@ func (p *Project) retryJob(w http.ResponseWriter, id int64) {
 		}
 	}
 	p.srv.nextJobID++
-	nj := JobSpec{ID: p.srv.nextJobID, Name: old.Name, Stage: old.Stage, Status: "pending"}
+	nj := JobSpec{ID: p.srv.nextJobID, Name: old.Name, Stage: old.Stage, Status: "pending", Action: old.Action}
 	p.jobs[pid] = append(p.jobs[pid], nj)
-	p.retried[id] = true
+	p.retried[old.ID] = true
+	return nj
+}
+
+func (p *Project) retryJob(w http.ResponseWriter, id int64) {
+	pid, i, ok := p.findJob(id)
+	if !ok {
+		notFound(w)
+		return
+	}
+	if !p.retryable(p.jobs[pid][i]) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "403 Forbidden - Job is not retryable"})
+		return
+	}
+	nj := p.replace(pid, i)
 	p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "retry", JobID: id, NewJobID: nj.ID})
 	writeJSON(w, http.StatusCreated, jobJSON(pid, nj))
 }
 
+// playJob follows GitLab's playable? (action and manual, scheduled or
+// retryable): a manual or scheduled job is enqueued in place; a finished
+// action job is replayed, which is a retry and makes a new job.
 func (p *Project) playJob(w http.ResponseWriter, id int64) {
 	pid, i, ok := p.findJob(id)
 	if !ok {
 		notFound(w)
 		return
 	}
-	if p.jobs[pid][i].Status != "manual" {
+	j := p.jobs[pid][i]
+	switch {
+	case j.Status == "manual" || j.Status == "scheduled":
+		p.jobs[pid][i].Status = "pending"
+		p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "play", JobID: id, NewJobID: id})
+		writeJSON(w, http.StatusOK, jobJSON(pid, p.jobs[pid][i]))
+	case j.Action && p.retryable(j):
+		nj := p.replace(pid, i)
+		p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "play", JobID: id, NewJobID: nj.ID})
+		writeJSON(w, http.StatusOK, jobJSON(pid, nj))
+	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "400 Bad request - Unplayable Job"})
-		return
 	}
-	p.jobs[pid][i].Status = "pending"
-	p.srv.jobActs = append(p.srv.jobActs, JobAction{Project: p.path, Action: "play", JobID: id, NewJobID: id})
-	writeJSON(w, http.StatusOK, jobJSON(pid, p.jobs[pid][i]))
 }
 
 func jobJSON(pipelineID int64, j JobSpec) map[string]any {

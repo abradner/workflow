@@ -107,10 +107,40 @@ func TestJobRetryAndPlay(t *testing.T) {
 	code, _ = call(t, http.MethodPost, base+"/jobs/12345/play")
 	assert.Equal(t, http.StatusNotFound, code)
 
+	// A finished, non-action job is not playable; a running one neither.
+	code, _ = call(t, http.MethodPost, base+"/jobs/9000/play")
+	assert.Equal(t, http.StatusBadRequest, code)
+
 	assert.Equal(t, []gitlabtest.JobAction{
 		{Project: "group/demo", Action: "retry", JobID: 70, NewJobID: 9001},
 		{Project: "group/demo", Action: "play", JobID: 71, NewJobID: 71},
 	}, srv.JobActions(), "only successful actions are recorded")
+}
+
+// GitLab's playable? is action && (manual || scheduled || retryable): a
+// scheduled job plays in place; a finished manual job replays as a new job.
+func TestJobPlay_ScheduledAndReplay(t *testing.T) {
+	srv := gitlabtest.New(t)
+	srv.Project("group/demo").
+		AddJob(8, gitlabtest.JobSpec{ID: 80, Name: "nightly", Status: "scheduled"}).
+		AddJob(8, gitlabtest.JobSpec{ID: 81, Name: "release", Status: "failed", Action: true}).
+		AddJob(8, gitlabtest.JobSpec{ID: 82, Name: "build", Status: "failed"})
+	base := srv.URL() + "/api/v4/projects/" + url.PathEscape("group/demo")
+
+	code, body := call(t, http.MethodPost, base+"/jobs/80/play")
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, float64(80), body.(map[string]any)["id"])
+	assert.Equal(t, "pending", body.(map[string]any)["status"])
+
+	code, body = call(t, http.MethodPost, base+"/jobs/81/play")
+	require.Equal(t, http.StatusOK, code)
+	assert.Greater(t, body.(map[string]any)["id"], float64(82), "a replay is a new job")
+	assert.Equal(t, "release", body.(map[string]any)["name"])
+	code, _ = call(t, http.MethodPost, base+"/jobs/81/play")
+	assert.Equal(t, http.StatusBadRequest, code, "already replayed")
+
+	code, _ = call(t, http.MethodPost, base+"/jobs/82/play")
+	assert.Equal(t, http.StatusBadRequest, code, "a finished job that is not an action")
 }
 
 // The branch endpoint serves a branch's head and answers 404 for a tag.

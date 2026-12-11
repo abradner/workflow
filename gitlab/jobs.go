@@ -58,15 +58,18 @@ func (c *Client) RetryJob(ctx context.Context, project string, jobID int64) (Job
 	return toJob(j), nil
 }
 
-// PlayJob starts the manual job jobID and returns it as GitLab reports it
-// afterwards (for a manual job: the same ID, now pending).
+// PlayJob starts the manual (or scheduled) job jobID and returns the job that
+// will run. For a manual or scheduled job that is the same job, now pending;
+// for a manual job that has already finished, GitLab replays it, which is a
+// retry: the result is a NEW job with its own ID. Track the returned ID, not
+// jobID.
 //
 // It is NOT idempotent: a call whose response is lost may already have
-// started the job, and playing a job that has already run can make GitLab
-// run it again. The client never retries it; callers must not blindly retry
-// either once the request may have been sent. Wrap it in an activity with
-// non-retrying options and reconcile through Jobs (check the job's status)
-// before trying again.
+// started the job, and playing a finished manual job again creates another.
+// The client never retries it; callers must not blindly retry either once the
+// request may have been sent. Wrap it in an activity with non-retrying
+// options and reconcile through Jobs (check the job's status, or look for a
+// newer job of the same name) before trying again.
 //
 // A job that is not playable is ErrNotPlayable; an unknown project or job is
 // ErrNotFound; a missing permission is ErrUnauthorized.

@@ -21,7 +21,9 @@ func jobsFixture(t *testing.T) (*gitlabtest.Server, *gitlab.Client) {
 	srv.Project(demo).
 		AddJob(10, gitlabtest.JobSpec{ID: 101, Name: "build", Stage: "build", Status: "failed"}).
 		AddJob(10, gitlabtest.JobSpec{ID: 102, Name: "test", Stage: "test", Status: "running"}).
-		AddJob(10, gitlabtest.JobSpec{ID: 103, Name: "deploy", Stage: "deploy", Status: "manual"})
+		AddJob(10, gitlabtest.JobSpec{ID: 103, Name: "deploy", Stage: "deploy", Status: "manual"}).
+		AddJob(11, gitlabtest.JobSpec{ID: 111, Name: "release", Stage: "deploy", Status: "success", Action: true}).
+		AddJob(11, gitlabtest.JobSpec{ID: 112, Name: "nightly", Stage: "deploy", Status: "scheduled"})
 	return srv, newClient(t, srv)
 }
 
@@ -78,6 +80,37 @@ func TestPlayJob(t *testing.T) {
 
 	_, err = c.PlayJob(ctx, "", 103)
 	assert.Error(t, err)
+}
+
+func TestPlayJob_Scheduled(t *testing.T) {
+	_, c := jobsFixture(t)
+	got, err := c.PlayJob(ctx, demo, 112)
+	require.NoError(t, err)
+	assert.Equal(t, gitlab.Job{ID: 112, Name: "nightly", Stage: "deploy", Status: "pending"}, got)
+}
+
+// Playing a finished manual job is a replay: GitLab retries it, and the job
+// that will run has a new ID.
+func TestPlayJob_ReplayIsANewJob(t *testing.T) {
+	srv, c := jobsFixture(t)
+
+	got, err := c.PlayJob(ctx, demo, 111)
+	require.NoError(t, err)
+	assert.NotEqual(t, int64(111), got.ID, "a replay is a new job")
+	assert.Equal(t, "release", got.Name)
+	assert.Equal(t, "pending", got.Status)
+	assert.Equal(t, []gitlabtest.JobAction{{Project: demo, Action: "play", JobID: 111, NewJobID: got.ID}}, srv.JobActions())
+
+	jobs, err := c.Jobs(ctx, demo, 11)
+	require.NoError(t, err)
+	var ids []int64
+	for _, j := range jobs {
+		ids = append(ids, j.ID)
+	}
+	assert.Equal(t, []int64{112, got.ID}, ids, "the replayed job is replaced in the pipeline's list")
+
+	_, err = c.PlayJob(ctx, demo, 111)
+	assert.ErrorIs(t, err, gitlab.ErrNotPlayable, "the old job has been retried and cannot be played again")
 }
 
 func TestPlayJob_NotPlayable(t *testing.T) {

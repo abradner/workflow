@@ -194,6 +194,9 @@ Invariants worth knowing before you change it:
   non-idempotent writes, never retried by the client, reconciled through `Jobs`.
 - **Job refusals are their own kind.** `RetryJob` returns the *new* job GitLab
   creates (a different ID; the old one is hidden from the pipeline's job list).
+  `PlayJob` returns the same job for a manual or scheduled job, but a finished
+  manual job is replayed as a retry, so it too can return a new ID: always
+  track the returned job.
   A job whose state refuses the operation is `ErrNotRetryable` (GitLab 403
   "Job is not retryable", or 422) or `ErrNotPlayable` (400 "Unplayable Job", or
   422), not `ErrUnauthorized`. GitLab uses 403 for both a refused retry and a
@@ -264,8 +267,10 @@ Invariants worth knowing before you change it:
 by commit, branch and IID via `AddMergeRequest`, merge base (400 for an
 unknown ref, 404 for unrelated histories, as GitLab does), pipelines, bridges,
 jobs, traces, `POST /pipeline`, and since v0.7.0 job retry and play: `failed`,
-`canceled` and `success` jobs retry into a new pending job, `manual` jobs play
-to pending, anything else gets GitLab's refusal, and successes are recorded in
+`canceled` and `success` jobs retry into a new pending job, `manual` and
+`scheduled` jobs play to pending, a finished job with `JobSpec.Action` set
+replays into a new pending job, anything else gets GitLab's refusal (the new
+job is always pending, a simplification), and successes are recorded in
 `JobActions`; branch heads, with `SetTag` registering a tag the branch
 endpoint leaves out) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
