@@ -38,8 +38,9 @@ appends a `commonAnnotations:` block (two-space indent) at the end.
   trailing space, and the empty string all fail that test); otherwise it is
   double-quoted. Replacing an already-quoted scalar keeps its quote style: a
   double-quoted original stays double-quoted, and a single-quoted one stays
-  single-quoted whenever single quotes can carry the value (anything without a
-  line break or control character; `'` is doubled), so `'2026-12-08T01:44:03Z'`
+  single-quoted whenever single quotes can carry the value (no line break, no
+  C0/C1 control character or DEL, no U+2028/U+2029 and no byte-order mark
+  U+FEFF; `'` is doubled; anything else falls back to double quotes), so `'2026-12-08T01:44:03Z'`
   or `'1.0'` is rewritten in kind. **Since v0.7.2:** a single-quoted original
   used to keep its quotes only while the new value was also plain-valid, so a
   quoted timestamp, number or YAML 1.1 boolean came back double-quoted.
