@@ -113,10 +113,8 @@ func TestJobRetryAndPlay(t *testing.T) {
 	}, srv.JobActions(), "only successful actions are recorded")
 }
 
-// The commit-refs endpoint lists every ref whose history contains the commit
-// (type defaults to all, as in GitLab); the branch endpoint serves a branch's
-// head and answers 404 for a tag.
-func TestCommitRefsAndBranches(t *testing.T) {
+// The branch endpoint serves a branch's head and answers 404 for a tag.
+func TestBranches(t *testing.T) {
 	srv := gitlabtest.New(t)
 	srv.Project("group/demo").
 		AddCommit(gitlabtest.CommitSpec{SHA: "c1"}).
@@ -126,25 +124,7 @@ func TestCommitRefsAndBranches(t *testing.T) {
 		SetTag("v1", "c1")
 	base := srv.URL() + "/api/v4/projects/" + url.PathEscape("group/demo")
 
-	names := func(body any) []string {
-		var out []string
-		for _, r := range body.([]any) {
-			m := r.(map[string]any)
-			out = append(out, m["type"].(string)+":"+m["name"].(string))
-		}
-		return out
-	}
-	code, body := call(t, http.MethodGet, base+"/repository/commits/c1/refs?per_page=100")
-	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, []string{"branch:feature/x", "branch:main", "tag:v1"}, names(body))
-	_, body = call(t, http.MethodGet, base+"/repository/commits/c1/refs?type=branch&per_page=100")
-	assert.Equal(t, []string{"branch:feature/x", "branch:main"}, names(body))
-	_, body = call(t, http.MethodGet, base+"/repository/commits/c2/refs?type=branch")
-	assert.Equal(t, []string{"branch:main"}, names(body))
-	code, _ = call(t, http.MethodGet, base+"/repository/commits/nope/refs")
-	assert.Equal(t, http.StatusNotFound, code)
-
-	code, body = call(t, http.MethodGet, base+"/repository/branches/"+url.PathEscape("feature/x"))
+	code, body := call(t, http.MethodGet, base+"/repository/branches/"+url.PathEscape("feature/x"))
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "c1", body.(map[string]any)["commit"].(map[string]any)["id"])
 	code, _ = call(t, http.MethodGet, base+"/repository/branches/v1")

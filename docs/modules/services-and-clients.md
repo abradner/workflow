@@ -175,8 +175,8 @@ bridges, jobs, `CreatePipeline`, `RetryJob`, `PlayJob`, and `MatchInJobTrace`. M
 `MergeRequestsForCommit` (all MRs containing a commit, all pages),
 `MergeRequestsBySourceBranch` (by branch and state) and `MergeRequestByIID`,
 all returning `MergeRequest`; `IsAncestor`, `MergeCommitForCommit` and `CommitBefore` (newest commit on a ref at or before a
-time, optionally scoped to paths); `BranchesWithHead` (branches whose head is
-exactly a commit).
+time, optionally scoped to paths); `BranchHead` (the commit at a branch's
+head, one request; since v0.7.0).
 
 Invariants worth knowing before you change it:
 
@@ -253,13 +253,6 @@ Invariants worth knowing before you change it:
 - **`CommitBefore`** is `LatestCommitForPaths` with GitLab's `until` bound
   (inclusive, one-second precision): one `per_page=1` query per path, newest
   wins, ties by ancestry, `ErrNotFound` when nothing qualifies.
-- **`BranchesWithHead`** (since v0.7.0) lists the branches containing the
-  commit (`/repository/commits/:sha/refs?type=branch`, all pages), then reads
-  each one's head and keeps exact matches, sorted. A short or mixed-case SHA is
-  resolved with `Commit` first. One request per candidate, so more than 20
-  candidates is `ErrTooManyBranches` rather than a partial answer: an old commit
-  is contained in nearly every branch, so ask about recent heads. A branch
-  deleted between the two steps is left out.
 - **`NewestBuildableCommit`** steps over `[skip ci]` commits via the first
   parent, re-resolving "newest on paths" at each step so a monorepo skips
   straight to the previous relevant commit. It refuses to step over a merge
@@ -273,8 +266,8 @@ unknown ref, 404 for unrelated histories, as GitLab does), pipelines, bridges,
 jobs, traces, `POST /pipeline`, and since v0.7.0 job retry and play: `failed`,
 `canceled` and `success` jobs retry into a new pending job, `manual` jobs play
 to pending, anything else gets GitLab's refusal, and successes are recorded in
-`JobActions`; the refs containing a commit, and branch heads, with `SetTag`
-registering a tag the branch endpoints leave out) with `X-Next-Page` pagination and a deliberately
+`JobActions`; branch heads, with `SetTag` registering a tag the branch
+endpoint leaves out) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Like git, it resolves a unique SHA prefix of four or more
 characters in any case (since v0.5.0), so a consumer test that relied on a

@@ -9,9 +9,8 @@
 // page size so unpaginated clients fail), revision ranges ("a..b") and path
 // filtering and an inclusive "until" bound on the commit list, merge requests
 // by commit, job retry (a new job ID) and play (manual to pending) with
-// GitLab's refusal statuses, the refs containing a commit and branch heads
-// (tags registered with SetTag kept apart), 404 JSON bodies, and token
-// checking.
+// GitLab's refusal statuses, branch heads (tags registered with SetTag kept
+// apart), 404 JSON bodies, and token checking.
 //
 // Names used in examples are synthetic (acme/app, gitlab.example.com).
 package gitlabtest
@@ -274,8 +273,7 @@ func (p *Project) SetRef(name, sha string) *Project {
 }
 
 // SetTag points a tag name at a commit. A tag resolves as a revision like a
-// branch, but GET /repository/branches/:name answers 404 for it and the
-// commit-refs endpoint lists it as type "tag".
+// branch, but GET /repository/branches/:name answers 404 for it.
 func (p *Project) SetTag(name, sha string) *Project {
 	p.srv.mu.Lock()
 	defer p.srv.mu.Unlock()
@@ -409,34 +407,6 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, parts []string) 
 			if m.commits[c.SHA] {
 				out = append(out, mergeRequestJSON(p, m.spec))
 			}
-		}
-		paginate(w, r, out)
-	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repository" && parts[1] == "commits" && parts[3] == "refs":
-		sha, _ := url.PathUnescape(parts[2])
-		c, ok := p.resolve(sha)
-		if !ok {
-			notFound(w)
-			return
-		}
-		typ := r.URL.Query().Get("type")
-		if typ == "" {
-			typ = "all" // GitLab's default
-		}
-		names := make([]string, 0, len(p.refs))
-		for name := range p.refs {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		out := make([]any, 0)
-		for _, name := range names {
-			kind := "branch"
-			if p.tags[name] {
-				kind = "tag"
-			}
-			if (typ != "all" && typ != kind) || !p.reachable(p.refs[name])[c.SHA] {
-				continue
-			}
-			out = append(out, map[string]any{"type": kind, "name": name})
 		}
 		paginate(w, r, out)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repository" && parts[1] == "branches":
