@@ -153,7 +153,7 @@ func (s *Server) Project(path string) *Project {
 	if p, ok := s.projects[path]; ok {
 		return p
 	}
-	p := &Project{srv: s, path: path, refs: map[string]string{}, tags: map[string]bool{}, traces: map[int64]string{}, retried: map[int64]bool{}}
+	p := &Project{srv: s, path: path, refs: map[string]string{}, tags: map[string]string{}, traces: map[int64]string{}, retried: map[int64]bool{}}
 	s.projects[path] = p
 	return p
 }
@@ -226,14 +226,14 @@ type Project struct {
 	srv       *Server
 	path      string
 	commits   []CommitSpec
-	refs      map[string]string
+	refs      map[string]string // branch name -> head SHA
+	tags      map[string]string // tag name -> SHA; a separate namespace
 	pipelines []PipelineSpec
 	mrs       []mergeRequest
 	bridges   map[int64][]bridge
 	jobs      map[int64][]JobSpec
 	retried   map[int64]bool // job IDs superseded by a retry
 	traces    map[int64]string
-	tags      map[string]bool // names in refs that are tags, not branches
 }
 
 // AddCommit registers a commit. A zero At defaults to a time that increases
@@ -269,23 +269,23 @@ func (p *Project) AddMergeRequest(m MergeRequestSpec, commits ...string) *Projec
 	return p
 }
 
-// SetRef points a branch name at a commit. (Revisions resolve through tags
-// too; register a tag with SetTag so the branch-only endpoints leave it out.)
+// SetRef points a branch name at a commit. Branches and tags (SetTag) are
+// separate namespaces, so a branch and a tag may share a name.
 func (p *Project) SetRef(name, sha string) *Project {
 	p.srv.mu.Lock()
 	defer p.srv.mu.Unlock()
 	p.refs[name] = sha
-	delete(p.tags, name)
 	return p
 }
 
-// SetTag points a tag name at a commit. A tag resolves as a revision like a
-// branch, but GET /repository/branches/:name answers 404 for it.
+// SetTag points a tag name at a commit, in a namespace separate from
+// branches. A tag resolves as a revision like a branch (when a branch and a
+// tag share a name, the tag wins, as in git's ref lookup order), but GET
+// /repository/branches/:name only ever serves the branch.
 func (p *Project) SetTag(name, sha string) *Project {
 	p.srv.mu.Lock()
 	defer p.srv.mu.Unlock()
-	p.refs[name] = sha
-	p.tags[name] = true
+	p.tags[name] = sha
 	return p
 }
 
@@ -423,7 +423,7 @@ func (p *Project) serve(w http.ResponseWriter, r *http.Request, parts []string) 
 		name, _ := url.PathUnescape(parts[2])
 		sha, ok := p.refs[name]
 		c, found := p.find(sha)
-		if !ok || p.tags[name] || !found {
+		if !ok || !found {
 			notFound(w)
 			return
 		}
@@ -547,7 +547,9 @@ func (p *Project) find(sha string) (CommitSpec, bool) {
 
 // resolve accepts a SHA, a registered ref, or a unique SHA prefix.
 func (p *Project) resolve(rev string) (CommitSpec, bool) {
-	if sha, ok := p.refs[rev]; ok {
+	if sha, ok := p.tags[rev]; ok { // git looks up refs/tags before refs/heads
+		rev = sha
+	} else if sha, ok := p.refs[rev]; ok {
 		rev = sha
 	}
 	if c, ok := p.find(rev); ok {

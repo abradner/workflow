@@ -285,8 +285,8 @@ jobs, traces, `POST /pipeline`, and since v0.7.0 job retry and play: `failed`,
 `scheduled` jobs play to pending, a finished job with `JobSpec.Action` set
 replays into a new pending job, anything else gets GitLab's refusal (the new
 job is always pending, a simplification), and successes are recorded in
-`JobActions`; branch heads, with `SetTag` registering a tag the branch
-endpoint leaves out) with `X-Next-Page` pagination and a deliberately
+`JobActions`; branch heads, with `SetTag` registering a tag in a namespace
+separate from branches, so a branch and a tag may share a name) with `X-Next-Page` pagination and a deliberately
 small default page size, plus fault injection (`Fail`, `FailOnce`, `Delay`) and
 `RequireToken`. Like git, it resolves a unique SHA prefix of four or more
 characters in any case (since v0.5.0), so a consumer test that relied on a

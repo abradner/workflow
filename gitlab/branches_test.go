@@ -51,6 +51,26 @@ func TestBranchHead(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// A branch and a tag may share a name; BranchHead reads the branch whichever
+// was registered last.
+func TestBranchHead_TagWithTheSameName(t *testing.T) {
+	for name, register := range map[string]func(p *gitlabtest.Project){
+		"branch then tag": func(p *gitlabtest.Project) { p.SetRef("release", shaA).SetTag("release", shaB) },
+		"tag then branch": func(p *gitlabtest.Project) { p.SetTag("release", shaB).SetRef("release", shaA) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := gitlabtest.New(t)
+			p := srv.Project(demo).
+				AddCommit(gitlabtest.CommitSpec{SHA: shaA}).
+				AddCommit(gitlabtest.CommitSpec{SHA: shaB, Parents: []string{shaA}})
+			register(p)
+			got, err := newClient(t, srv).BranchHead(ctx, demo, "release")
+			require.NoError(t, err)
+			assert.Equal(t, shaA, got.SHA)
+		})
+	}
+}
+
 func TestBranchHead_Errors(t *testing.T) {
 	t.Run("unknown branch is ErrNotFound", func(t *testing.T) {
 		_, c := branchesFixture(t)

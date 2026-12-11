@@ -162,3 +162,30 @@ func TestBranches(t *testing.T) {
 	code, _ = call(t, http.MethodGet, base+"/repository/branches/gone")
 	assert.Equal(t, http.StatusNotFound, code)
 }
+
+// Branches and tags are separate namespaces: one of each may share a name, in
+// either registration order. The branch endpoint serves the branch; revision
+// lookup prefers the tag, as git does.
+func TestBranchAndTagShareAName(t *testing.T) {
+	for name, register := range map[string]func(p *gitlabtest.Project){
+		"branch then tag": func(p *gitlabtest.Project) { p.SetRef("release", "c2").SetTag("release", "c1") },
+		"tag then branch": func(p *gitlabtest.Project) { p.SetTag("release", "c1").SetRef("release", "c2") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := gitlabtest.New(t)
+			p := srv.Project("group/demo").
+				AddCommit(gitlabtest.CommitSpec{SHA: "c1"}).
+				AddCommit(gitlabtest.CommitSpec{SHA: "c2", Parents: []string{"c1"}})
+			register(p)
+			base := srv.URL() + "/api/v4/projects/" + url.PathEscape("group/demo")
+
+			code, body := call(t, http.MethodGet, base+"/repository/branches/release")
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "c2", body.(map[string]any)["commit"].(map[string]any)["id"])
+
+			code, body = call(t, http.MethodGet, base+"/repository/commits/release")
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "c1", body.(map[string]any)["id"])
+		})
+	}
+}
