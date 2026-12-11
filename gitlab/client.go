@@ -28,9 +28,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	gl "gitlab.com/gitlab-org/api/client-go"
@@ -274,21 +276,65 @@ func (c *Client) statusError(op string, status int, msg string) error {
 	return e
 }
 
-// wrapWrite is wrap for a non-idempotent write. A failure wrap would class as
-// ErrTransient becomes ErrOutcomeUnknown, unless the request cannot have taken
-// effect: a 429 (refused before processing) or a failed dial (never sent).
-func (c *Client) wrapWrite(op string, err error) error {
+// sentTracker attaches an httptrace hook to ctx that records whether the
+// request got a connection, the earliest point at which any of it can have
+// reached the server. A write uses it to tell "never sent" from "may have
+// landed" when a failure carries no HTTP status.
+func sentTracker(ctx context.Context) (context.Context, func() bool) {
+	var sent atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { sent.Store(true) },
+	})
+	return ctx, sent.Load
+}
+
+// wrapWrite is wrap for a non-idempotent write. It decides by whether the
+// request may have reached the server, not by how wrap classes the failure:
+//
+//   - a 2xx whose body could not be read or decoded: ErrOutcomeUnknown (it
+//     probably succeeded, but the result is lost);
+//   - a 429: wrap's ErrTransient (refused before processing);
+//   - a 5xx or 408: ErrOutcomeUnknown;
+//   - any other status: wrap's answer (GitLab decided; nothing ambiguous);
+//   - no status and the request never got a connection (cancelled before
+//     sending, a failed dial, a refused certificate): wrap's answer;
+//   - no status after a connection (timeout, cancellation, a dropped
+//     connection): ErrOutcomeUnknown, still matching context.Canceled or
+//     context.DeadlineExceeded when that was the cause.
+func (c *Client) wrapWrite(op string, err error, resp *gl.Response, sent bool) error {
 	w := c.wrap(op, err)
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
 	var e *Error
-	if !errors.As(w, &e) || e.kind != ErrTransient {
+	if errors.As(w, &e) && e.Status != 0 {
+		status = e.Status
+	}
+	switch {
+	case status >= 200 && status < 300:
+		return &Error{Op: op, Status: status, Msg: "response could not be read", kind: ErrOutcomeUnknown}
+	case status == http.StatusTooManyRequests:
+		return w
+	case status >= 500 || status == http.StatusRequestTimeout:
+		msg := ""
+		if e != nil {
+			msg = e.Msg
+		}
+		return &Error{Op: op, Status: status, Msg: msg, kind: ErrOutcomeUnknown}
+	case status != 0, !sent:
 		return w
 	}
-	var oe *net.OpError
-	if e.Status == http.StatusTooManyRequests || (errors.As(err, &oe) && oe.Op == "dial") {
-		return w
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return fmt.Errorf("gitlab %s: %w (%w)", op, ErrOutcomeUnknown, cause)
+		}
 	}
-	e.kind = ErrOutcomeUnknown
-	return w
+	msg := "request failed after sending"
+	if e != nil && e.Msg != "" {
+		msg = e.Msg
+	}
+	return &Error{Op: op, Msg: msg, kind: ErrOutcomeUnknown}
 }
 
 // paginate drains an offset-paginated endpoint by following X-Next-Page. A

@@ -329,7 +329,9 @@ func TestErrorMapping(t *testing.T) {
 	})
 }
 
-func writes(c *gitlab.Client) map[string]func() error {
+func writes(c *gitlab.Client) map[string]func() error { return writesCtx(ctx, c) }
+
+func writesCtx(ctx context.Context, c *gitlab.Client) map[string]func() error {
 	return map[string]func() error{
 		"CreatePipeline": func() error { _, err := c.CreatePipeline(ctx, project, "main", nil); return err },
 		"RetryJob":       func() error { _, err := c.RetryJob(ctx, project, 1); return err },
@@ -391,6 +393,61 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			err := call()
 			assert.ErrorIs(t, err, gitlab.ErrTransient, name)
 			assert.NotErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+		}
+	})
+	t.Run("context cancelled after sending is ErrOutcomeUnknown and Canceled", func(t *testing.T) {
+		srv := fixture(t)
+		srv.Delay("/api/v4/", 2*time.Second)
+		c := newClient(t, srv)
+		for name := range writes(c) {
+			cctx, cancel := context.WithCancel(ctx)
+			timer := time.AfterFunc(100*time.Millisecond, cancel)
+			err := writesCtx(cctx, c)[name]()
+			timer.Stop()
+			cancel()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.ErrorIs(t, err, context.Canceled, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+		assert.Equal(t, 3, requestsMatching(srv, "POST "), "each write reached the server")
+	})
+	t.Run("context deadline after sending is ErrOutcomeUnknown", func(t *testing.T) {
+		srv := fixture(t)
+		srv.Delay("/api/v4/", 2*time.Second)
+		c := newClient(t, srv)
+		for name := range writes(c) {
+			dctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			err := writesCtx(dctx, c)[name]()
+			cancel()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.ErrorIs(t, err, context.DeadlineExceeded, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+	})
+	t.Run("context cancelled before sending is plain Canceled", func(t *testing.T) {
+		srv := fixture(t)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		for name, call := range writesCtx(cctx, newClient(t, srv)) {
+			err := call()
+			assert.ErrorIs(t, err, context.Canceled, name)
+			assert.NotErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+		}
+		assert.Zero(t, requestsMatching(srv, "POST "), "nothing was sent")
+	})
+	t.Run("a 2xx whose body cannot be decoded is ErrOutcomeUnknown", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id": not json`)
+		}))
+		defer srv.Close()
+		c, err := gitlab.New(srv.URL, testToken)
+		require.NoError(t, err)
+		for name, call := range writes(c) {
+			err := call()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
 		}
 	})
 }
