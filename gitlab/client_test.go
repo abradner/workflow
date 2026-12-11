@@ -2,11 +2,14 @@ package gitlab_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,6 +376,71 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
 			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
 		}
+		assert.Equal(t, 3, requestsMatching(srv, "POST "), "each write was sent exactly once")
+	})
+	t.Run("408 is ErrOutcomeUnknown", func(t *testing.T) {
+		srv := fixture(t)
+		srv.Fail("/api/v4/", 408)
+		for name, call := range writes(newClient(t, srv)) {
+			err := call()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+		assert.Equal(t, 3, requestsMatching(srv, "POST "), "each write was sent exactly once")
+	})
+	t.Run("304 is ErrOutcomeUnknown", func(t *testing.T) {
+		// Not an answer GitLab gives to a POST: the request arrived, and
+		// what happened is not known.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotModified)
+		}))
+		defer srv.Close()
+		c, err := gitlab.New(srv.URL, testToken)
+		require.NoError(t, err)
+		for name, call := range writes(c) {
+			err := call()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+	})
+	t.Run("connection dropped after the request was read is ErrOutcomeUnknown", func(t *testing.T) {
+		var posts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			posts.Add(1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}))
+		defer srv.Close()
+		c, err := gitlab.New(srv.URL, testToken)
+		require.NoError(t, err)
+		for name, call := range writes(c) {
+			err := call()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+		assert.Equal(t, int32(3), posts.Load(), "each write was read by the server exactly once")
+	})
+	t.Run("a custom transport that sends, then fails, is ErrOutcomeUnknown", func(t *testing.T) {
+		// A transport that does not fire httptrace hooks (it sends on a
+		// context of its own) must not make a delivered write look unsent.
+		srv := fixture(t)
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := http.DefaultTransport.RoundTrip(r.Clone(context.Background()))
+			if err == nil {
+				resp.Body.Close()
+			}
+			return nil, errors.New("proxy lost the response")
+		})
+		c := newClient(t, srv, gitlab.WithHTTPClient(&http.Client{Transport: rt}))
+		for name, call := range writes(c) {
+			err := call()
+			assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown, name)
+			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
+		}
+		assert.Equal(t, 3, requestsMatching(srv, "POST "), "each write reached the server exactly once")
 	})
 	t.Run("429 is still ErrTransient", func(t *testing.T) {
 		srv := fixture(t)
@@ -423,6 +491,7 @@ func TestWrites_OutcomeUnknown(t *testing.T) {
 			assert.ErrorIs(t, err, context.DeadlineExceeded, name)
 			assert.NotErrorIs(t, err, gitlab.ErrTransient, name)
 		}
+		assert.Equal(t, 3, requestsMatching(srv, "POST "), "each write was sent exactly once")
 	})
 	t.Run("context cancelled before sending is plain Canceled", func(t *testing.T) {
 		srv := fixture(t)

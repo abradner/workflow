@@ -2,11 +2,13 @@ package gitlab_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +134,53 @@ func TestRedirectsNeverCarryTheToken(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, mine.CheckRedirect)
 	})
+}
+
+// A write that GitLab received and answered with a redirect must not look
+// unsent. Codex's scenario: the server reads the POST, answers 307 to another
+// path on the same host, then its listener closes, so following the redirect
+// would fail to dial. Writes do not follow redirects; the 3xx itself is
+// ErrOutcomeUnknown, with the default client and with a caller's own
+// CheckRedirect (which still governs reads).
+func TestWrites_RedirectIsOutcomeUnknown(t *testing.T) {
+	for name, opt := range map[string]func() []gitlab.Option{
+		"default client": func() []gitlab.Option { return nil },
+		"caller's CheckRedirect": func() []gitlab.Option {
+			follow := func(_ *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after %d redirects", len(via))
+				}
+				return nil
+			}
+			return []gitlab.Option{gitlab.WithHTTPClient(&http.Client{CheckRedirect: follow})}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for method := range writes(nil) {
+				t.Run(method, func(t *testing.T) {
+					var posts atomic.Int32
+					var srv *httptest.Server
+					srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_, _ = io.ReadAll(r.Body)
+						posts.Add(1)
+						// Close this connection and the listener, so following
+						// the redirect needs a new dial, and that dial fails.
+						srv.Listener.Close()
+						w.Header().Set("Connection", "close")
+						w.Header().Set("Location", "/api/v4/moved")
+						w.WriteHeader(http.StatusTemporaryRedirect)
+					}))
+					defer srv.Close()
+					c, err := gitlab.New(srv.URL, testToken, opt()...)
+					require.NoError(t, err)
+					err = writes(c)[method]()
+					assert.ErrorIs(t, err, gitlab.ErrOutcomeUnknown)
+					assert.NotErrorIs(t, err, gitlab.ErrTransient)
+					assert.Equal(t, int32(1), posts.Load())
+				})
+			}
+		})
+	}
 }
 
 func TestLatestCommitForPaths_TieBreaksByAncestry(t *testing.T) {
